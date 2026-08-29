@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+
+// 用 browser platform 打包生产入口，并执行生成的自包含 ESM；不依赖 Node 内置模块。
+const result = await build({
+  entryPoints: ["dist/index.js"],
+  bundle: true,
+  platform: "browser",
+  format: "esm",
+  target: "es2022",
+  write: false,
+  metafile: true,
+  logLevel: "silent"
+});
+
+assert.equal(result.outputFiles.length, 1);
+const bundle = result.outputFiles[0].text;
+assert.ok(bundle.length > 0);
+assert.deepEqual(Object.keys(result.metafile.inputs).filter((path) => path.startsWith("node:")), []);
+
+const moduleURL = `data:text/javascript;base64,${Buffer.from(bundle).toString("base64")}`;
+const sdk = await import(moduleURL);
+const digest = sdk.sha256(new TextEncoder().encode("browser bundle"));
+assert.equal(sdk.bytesToHex(digest), "be7ba6c05dba0c704bf393d6cd536a7a30d9f41df9506afacb67b2af1292b3c6");
+
+const publicKey = sdk.newPublicKey(Uint8Array.from([
+  0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7,
+  0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+  0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25,
+  0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a
+]));
+const program = sdk.buildProgramObject({
+  name: "Browser bundle",
+  publishedAtMs: 1n,
+  publisherPublicKey: publicKey,
+  description: "browser smoke test",
+  coverSeedHash: sdk.newDigest(new Uint8Array(32)),
+  releaseSalt: sdk.newReleaseSalt(Uint8Array.from({ length: 32 }, (_, index) => index + 1))
+});
+assert.deepEqual(sdk.verifyProgramObject(program.streamId, program.bytes).streamId, program.streamId);
+
+console.log("browser bundle check passed");

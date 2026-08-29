@@ -1,0 +1,11 @@
+[
+  {"name": "program-top-level-map", "code": "INVALID_CBOR", "hex": "a000"},
+  {"name": "program-indefinite-array", "code": "NON_CANONICAL_CBOR", "hex": "9f"},
+  {"name": "short-top-level-array", "code": "INVALID_LENGTH", "hex": "810100"},
+  {"name": "non-shortest-top-level-length", "code": "NON_CANONICAL_CBOR", "hex": "98018101"},
+  {"name": "non-shortest-kind", "code": "NON_CANONICAL_CBOR", "hex": "82011801"},
+  {"name": "float-in-prefix", "code": "INVALID_CBOR", "hex": "8201f93c00"},
+  {"name": "tag-in-prefix", "code": "INVALID_CBOR", "hex": "8201c001"},
+  {"name": "unknown-version-prefix", "code": "UNSUPPORTED_VERSION", "hex": "820201"},
+  {"name": "unknown-kind-prefix", "code": "UNSUPPORTED_KIND", "hex": "820104"}
+]

@@ -1,0 +1,102 @@
+; StreamSeed Wire Protocol V1 — CBOR 格式唯一权威定义。
+; 与 docs/protocol/wire-messages.zh.md 一一对应。
+; 改变数组结构、字段顺序、Kind、签名对象或 ID 算法必须发布新版本。
+
+wire-version = 1
+
+kind-program-info = 1
+kind-data-node = 2
+kind-end-node = 3
+wire-kind = kind-program-info / kind-data-node / kind-end-node
+
+; ==================== 公共原子类型 ====================
+
+sha256 = bstr .size 32
+stream-id = sha256
+publisher-public-key = bstr .size 32 ; 严格 Ed25519 公钥
+ed25519-signature = bstr .size 64
+release-salt = bstr .size 32         ; 业务校验同时拒绝全零
+node-id = uint                        ; 业务校验限制为 0..18446744073709551615
+
+program-name = tstr                   ; NFC，UTF-8 长度 1..1024
+program-description = tstr            ; NFC，UTF-8 长度 0..65535
+published-at-ms = uint                ; 0..18446744073709551615
+payload-size = uint                   ; DATA: 1..16777216，END: 0
+payload = bstr .size (1..16777216)
+
+; ==================== Kind 1 · ProgramInfo ====================
+; ProgramInfo 本身就是按 stream_id 取回的 exact CBOR 对象，不是链头包。
+;
+; stream_id = SHA-256(exact program-info-v1 CBOR)
+
+program-info-v1 = [
+  wire-version,
+  kind-program-info,
+  name: program-name,
+  published-at-ms,
+  publisher-public-key,
+  description: program-description,
+  cover-seed-hash: sha256,
+  release-salt,
+]
+
+; ==================== Node 认证子文档 ====================
+; DATA 与 END 共用字段结构，但由外层 Kind 赋予不同约束。
+
+node-document-v1 = [
+  stream-id,
+  node-id,
+  publisher-public-key,
+  payload-size,
+  payload-hash: sha256,
+]
+
+; 节点签名输入不是 wire 字段：
+; deterministic-CBOR([
+;   "streamseed/node-signature", wire-version, wire-kind,
+;   exact node-document-cbor as bstr
+; ])
+node-signature-domain = "streamseed/node-signature"
+
+; ==================== Kind 2 · DATA Node ====================
+; payload 是一个不透明字节容器，可由上层聚合 1..N 个原始媒体包。
+; 一个 DATA Node 只有一个 payload 容器；node-document 的 size/hash 对完整容器逐字节绑定。
+
+data-node-v1 = [
+  wire-version,
+  kind-data-node,
+  node-document-cbor: bstr .cbor node-document-v1,
+  publisher-node-signature: ed25519-signature,
+  payload,
+]
+
+; ==================== Kind 3 · END Node ====================
+; END 没有 payload attachment。严格 decoder 要求 document 中：
+; payload-size == 0；payload-hash == SHA-256(empty bytes)。
+
+end-node-v1 = [
+  wire-version,
+  kind-end-node,
+  node-document-cbor: bstr .cbor node-document-v1,
+  publisher-node-signature: ed25519-signature,
+]
+
+; ==================== 顶层 union ====================
+
+streamseed-wire-message =
+    program-info-v1
+  / data-node-v1
+  / end-node-v1
+
+; ==================== 编码纪律 ====================
+;
+; 1. 使用 RFC 8949 core deterministic CBOR；
+; 2. 只允许 definite-length array/tstr/bstr；
+; 3. 禁止 map、tag、float、未声明 simple value 与 trailing bytes；
+; 4. 数组长度固定；decoder 先读 [wire-version, wire-kind] 再选唯一分支；
+; 5. 解码后调用该类型唯一 encoder 重编码，必须与输入逐字节相等；
+; 6. 在 CBOR 深度解析和 payload 分配前执行完整对象尺寸上限；
+; 7. exact CBOR 和所有 []byte / Uint8Array 在 API 边界深拷贝；
+; 8. stream_id 只等于 exact ProgramInfo CBOR 的 SHA-256；
+; 9. node signature 只签 exact node_document_cbor 的类型化签名包装；
+; 10. 未知版本/Kind 必须拒绝，不得猜测字段或兼容解析。
