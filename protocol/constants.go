@@ -9,31 +9,49 @@ type Kind uint64
 const (
 	// KindProgramInfo 表示节目发行信息对象。
 	KindProgramInfo Kind = 1
-	// KindDataNode 表示携带非空 payload 的数据节点。
+	// KindDataNode 表示携带非空媒体块数组的数据节点。
 	KindDataNode Kind = 2
 	// KindEndNode 表示发布者签署的正常结束节点。
 	KindEndNode Kind = 3
 )
 
 const (
-	// DigestSize 是 SHA-256 原始摘要、公钥和 release salt 的字节数。
+	// DigestSize 是 SHA-256 原始摘要和 release salt 的字节数。
 	DigestSize = 32
+	// PublicKeySize 是严格 Ed25519 公钥的字节数。
+	PublicKeySize = 32
+	// ChannelPublicKeySize 是压缩 secp256k1 公钥的字节数。
+	ChannelPublicKeySize = 33
 	// SignatureSize 是纯 Ed25519 签名的字节数。
 	SignatureSize = 64
+	// MaxCoverBytes 是内嵌封面字节的上限。
+	MaxCoverBytes = 1024 * 1024
 	// MaxProgramObjectSize 是 ProgramInfo 完整对象的解析上限。
-	MaxProgramObjectSize = 128 * 1024
+	MaxProgramObjectSize = MaxCoverBytes + 128*1024
 	// MaxNameBytes 是 NFC 规范化后节目名称的 UTF-8 字节上限。
 	MaxNameBytes = 1024
 	// MaxDescriptionBytes 是 NFC 规范化后节目简介的 UTF-8 字节上限。
 	MaxDescriptionBytes = 65535
-	// MaxPayloadBytes 是单个 DATA Node payload 的字节上限。
-	MaxPayloadBytes = 16 * 1024 * 1024
+	// MaxMediaContainerBytes 是 DATA 确定性 CBOR 媒体块数组的字节上限。
+	MaxMediaContainerBytes = 16 * 1024 * 1024
+	// MaxPayloadBytes 保留为媒体容器上限的兼容名称。
+	MaxPayloadBytes = MaxMediaContainerBytes
+	// MaxMediaBlocks 是单个 DATA 节点允许的媒体块数量。
+	MaxMediaBlocks = 4096
+	// MaxReferences 是单个节点允许的前序引用数量。
+	MaxReferences = 64
+	// DefaultReferenceCount 是构造器默认写入的最近引用数量。
+	DefaultReferenceCount = 16
+	// MaxNodeDocumentSize 是含最多 64 条引用的节点认证子文档上限。
+	MaxNodeDocumentSize = 4096
 	// MaxNodeObjectSize 是 Node 完整 CBOR 对象的保守解析上限。
-	MaxNodeObjectSize = MaxPayloadBytes + 4096
+	MaxNodeObjectSize = MaxMediaContainerBytes + 4096
 	// NodeDocumentArrayLength 是 Node 认证子文档的固定数组长度。
-	NodeDocumentArrayLength = 5
+	NodeDocumentArrayLength = 6
+	// NodeRefArrayLength 是单条前序引用的固定数组长度。
+	NodeRefArrayLength = 2
 	// ProgramInfoArrayLength 是 ProgramInfo 的固定数组长度。
-	ProgramInfoArrayLength = 8
+	ProgramInfoArrayLength = 10
 	// DataNodeArrayLength 是 DATA Node 外壳的固定数组长度。
 	DataNodeArrayLength = 5
 	// EndNodeArrayLength 是 END Node 外壳的固定数组长度。

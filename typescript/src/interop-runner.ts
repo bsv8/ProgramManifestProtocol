@@ -4,50 +4,74 @@
  */
 import { createInterface } from "node:readline";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   NodeBuilder,
+  MAX_PROGRAM_OBJECT_SIZE,
   bytesToHex,
-  newDigest,
+  newChannelPublicKey,
   newReleaseSalt,
-  parseStreamIDHex,
+  decodeNode,
+  buildNodeSignatureInput,
+  nodeIDFromDecimal,
   parseArtifact,
+  parseDigestHex,
+  parseStreamIDHex,
+  masterSeedHash,
   resolveProgramReader,
   resolveProgramWithMaxBytes,
-  verifyNode,
+  verifyNodeObject,
   verifyProgramObject,
-  buildProgramObject
+  buildProgramObject,
+  buildProgramQuote,
+  buildNodeRequest,
+  buildControlError,
+  decodeControl,
+  verifyControl,
+  controlSignatureInput,
+  type ControlSigner
 } from "./index.js";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { TestOnlyLocalNodeSigner } from "./testing/index.js";
 import { ERROR_CODES, StreamSeedError } from "./protocol/errors.js";
 
 interface Request {
-  /** runner 操作名：fixture、verify、resolver、resolver_reader 或 router。 */
   op?: string;
-  /** 完整 ProgramInfo deterministic-CBOR 的 hex。 */
   program_cbor?: string;
-  /** 目标 stream ID 的 64 字符 hex。 */
   stream_id?: string;
-  /** 完整 Node CBOR 的 hex 列表。 */
   nodes?: string[];
-  /** router 待读取的完整对象 hex。 */
+  node_ids?: string[];
+  node_seed_hashes?: string[];
   node_cbor?: string;
-  /** resolver 的受限读取字节上限。 */
+  data_hex?: string;
   max_bytes?: number;
+  control_cbor?: string;
+  control_kind?: number;
+  remote_key?: string;
 }
 
 interface Response {
-  /** 操作是否成功；失败时返回 code。 */
   ok?: boolean;
-  /** 跨语言比较用的稳定错误代码。 */
   code?: string;
-  /** fixture 生成的 ProgramInfo hex。 */
   program_cbor?: string;
-  /** fixture 生成的 stream ID hex。 */
   stream_id?: string;
-  /** fixture 生成的 Node hex 列表。 */
   nodes?: string[];
-  /** router 识别出的 wire Kind。 */
+  node_ids?: string[];
+  node_seed_hashes?: string[];
   kind?: number;
+  seed_hash?: string;
+  node_document_cbor?: string;
+  node_signature_input?: string;
+  publisher_node_signature?: string;
+  media_container_cbor?: string;
+  payload_hash?: string;
+  refs?: Array<{ node_id: string; seed_hash: string }>;
+  control_messages?: string[];
+  control_cbor?: string;
+  control_body_cbor?: string;
+  control_signature_input?: string;
+  control_signature?: string;
+  control_remote_key?: string;
 }
 
 interface Vector {
@@ -56,13 +80,23 @@ interface Vector {
     name: string;
     published_at_ms: string;
     description: string;
-    cover_seed_hash: string;
+    cover_media_type: string;
+    cover_bytes: string;
     release_salt: string;
+    channel_publisher_key: string;
   };
-  nodes: Array<{ kind: number; payload: string }>;
+  nodes: Array<{ kind: number; media_blocks: string[] }>;
 }
 
-const vector = JSON.parse(readFileSync(new URL("../../testdata/v1/vectors.json", import.meta.url), "utf8")) as Vector;
+interface ControlVector {
+  version: number;
+  seller_private_key: string;
+  buyer_private_key: string;
+  messages: Array<{ kind: number; cbor: string }>;
+}
+
+const vectorPath = process.env.STREAMSEED_VECTORS ?? fileURLToPath(new URL("../../testdata/v1/vectors.json", import.meta.url));
+const vector = JSON.parse(readFileSync(vectorPath, "utf8")) as Vector;
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of input) {
@@ -82,7 +116,7 @@ async function handle(request: Request): Promise<Response> {
     case "fixture":
       return generateFixture();
     case "verify":
-      verifyFixture(request);
+      await verifyFixture(request);
       return {};
     case "resolver":
       await resolveFixture(request, false);
@@ -92,6 +126,17 @@ async function handle(request: Request): Promise<Response> {
       return {};
     case "router":
       return routeFixture(request);
+    case "seed_hash":
+      return { seed_hash: bytesToHex(await masterSeedHash(hex(required(request.data_hex, "data_hex")))) };
+    case "inspect":
+      return inspectFixture(request);
+    case "control_fixture":
+      return controlFixture();
+    case "control_verify":
+      verifyControl(hex(required(request.control_cbor, "control_cbor")), request.control_kind as 1 | 2 | 3, hex(required(request.remote_key, "remote_key")));
+      return {};
+    case "control_inspect":
+      return controlInspect(request);
     default:
       throw new StreamSeedError(ERROR_CODES.INVALID_LENGTH, `unknown runner op ${String(request.op)}`);
   }
@@ -99,36 +144,61 @@ async function handle(request: Request): Promise<Response> {
 
 async function generateFixture(): Promise<Response> {
   const signer = TestOnlyLocalNodeSigner.fromSeed(hex(vector.seed));
-  const program = buildProgramObject({
+  const program = await buildProgramObject({
     name: vector.program.name,
     publishedAtMs: BigInt(vector.program.published_at_ms),
-    publisherPublicKey: signer.publicKey(),
+    nodePublisherKey: signer.publicKey(),
     description: vector.program.description,
-    coverSeedHash: newDigest(hex(vector.program.cover_seed_hash)),
-    releaseSalt: newReleaseSalt(hex(vector.program.release_salt))
+    coverMediaType: vector.program.cover_media_type,
+    coverBytes: hex(vector.program.cover_bytes),
+    releaseSalt: newReleaseSalt(hex(vector.program.release_salt)),
+    channelPublisherKey: newChannelPublicKey(hex(vector.program.channel_publisher_key))
   });
   const builder = new NodeBuilder(program.streamId, signer);
   const nodes: string[] = [];
+  const nodeIds: string[] = [];
+  const nodeSeedHashes: string[] = [];
   for (const expected of vector.nodes) {
     const built = expected.kind === 2
-      ? await builder.buildNextData(hex(expected.payload))
+      ? await builder.buildNextData(expected.media_blocks.map(hex))
       : await builder.buildEnd();
     nodes.push(bytesToHex(built.objectBytes));
+    nodeIds.push(built.document.nodeId.toString(10));
+    nodeSeedHashes.push(bytesToHex(built.seedHash));
   }
-  return { program_cbor: bytesToHex(program.bytes), stream_id: bytesToHex(program.streamId), nodes };
+  return {
+    program_cbor: bytesToHex(program.bytes),
+    stream_id: bytesToHex(program.streamId),
+    nodes,
+    node_ids: nodeIds,
+    node_seed_hashes: nodeSeedHashes
+  };
 }
 
-function verifyFixture(request: Request): void {
+async function verifyFixture(request: Request): Promise<void> {
   const streamID = parseStreamIDHex(required(request.stream_id, "stream_id"));
   const programBytes = hex(required(request.program_cbor, "program_cbor"));
-  const verified = verifyProgramObject(streamID, programBytes);
-  for (const nodeHex of request.nodes ?? []) verifyNode(hex(nodeHex), streamID, verified);
+  const verified = await verifyProgramObject(streamID, programBytes);
+  const nodes = request.nodes ?? [];
+  const nodeIDs = request.node_ids ?? [];
+  const nodeSeedHashes = request.node_seed_hashes ?? [];
+  if (nodes.length !== nodeIDs.length || nodes.length !== nodeSeedHashes.length) {
+    throw new StreamSeedError(ERROR_CODES.INVALID_LENGTH, "nodes, node_ids and node_seed_hashes must have equal length");
+  }
+  for (let index = 0; index < nodes.length; index += 1) {
+    await verifyNodeObject(
+      hex(nodes[index]!),
+      parseDigestHex(nodeSeedHashes[index]!),
+      nodeIDFromDecimal(nodeIDs[index]!),
+      verified
+    );
+  }
 }
 
 async function resolveFixture(request: Request, streaming: boolean): Promise<void> {
   const streamID = parseStreamIDHex(required(request.stream_id, "stream_id"));
   const object = hex(required(request.program_cbor, "program_cbor"));
-  const maxBytes = request.max_bytes ?? 128 * 1024;
+  const maxBytes = request.max_bytes ?? MAX_PROGRAM_OBJECT_SIZE;
   if (streaming) {
     await resolveProgramReader(streamID, async () => (async function* () {
       for (let offset = 0; offset < object.length; offset += 7) yield object.slice(offset, offset + 7);
@@ -138,9 +208,66 @@ async function resolveFixture(request: Request, streaming: boolean): Promise<voi
   await resolveProgramWithMaxBytes(streamID, async () => new Uint8Array(object), maxBytes);
 }
 
-function routeFixture(request: Request): Response {
-  const artifact = parseArtifact(hex(required(request.node_cbor, "node_cbor")));
+async function routeFixture(request: Request): Promise<Response> {
+  const artifact = await parseArtifact(hex(required(request.node_cbor, "node_cbor")));
   return { kind: artifact.kind };
+}
+
+async function controlFixture(): Promise<Response> {
+  const vectorPath = process.env.STREAMSEED_CONTROL_VECTORS ?? fileURLToPath(new URL("../../testdata/v1/control-vectors.json", import.meta.url));
+  const fixture = JSON.parse(readFileSync(vectorPath, "utf8")) as ControlVector;
+  const seller = controlSigner(fixture.seller_private_key);
+  const buyer = controlSigner(fixture.buyer_private_key);
+  const messages: string[] = [];
+  for (const expected of fixture.messages) {
+    const decoded = decodeControl(hex(expected.cbor));
+    let built;
+    if (decoded.kind === 1) built = await buildProgramQuote(decoded.quote!, seller);
+    else if (decoded.kind === 2) built = await buildNodeRequest(decoded.request!, buyer);
+    else built = await buildControlError(decoded.errorBody!, seller);
+    messages.push(bytesToHex(built.bytes));
+  }
+  return { control_messages: messages };
+}
+
+function controlSigner(seedHex: string): ControlSigner {
+  const seed = hex(seedHex);
+  const publicKey = newChannelPublicKey(secp256k1.getPublicKey(seed, true));
+  return {
+    publicKey: () => publicKey,
+    async signDigest(digest) {
+      return secp256k1.sign(digest, seed, { prehash: false, lowS: true, format: "der" });
+    }
+  };
+}
+
+function controlInspect(request: Request): Response {
+  const decoded = decodeControl(hex(required(request.control_cbor, "control_cbor")));
+  const remoteKey = decoded.kind === 1
+    ? decoded.quote!.sellerPublicKey
+    : decoded.kind === 2
+      ? decoded.request!.buyerPublicKey
+      : decoded.errorBody!.sellerPublicKey;
+  const verified = verifyControl(decoded.bytes, decoded.kind, remoteKey);
+  return {
+    control_cbor: bytesToHex(verified.bytes),
+    control_body_cbor: bytesToHex(verified.bodyBytes),
+    control_signature_input: bytesToHex(controlSignatureInput(verified.kind, verified.bodyBytes)),
+    control_signature: bytesToHex(verified.signature),
+    control_remote_key: bytesToHex(remoteKey)
+  };
+}
+
+async function inspectFixture(request: Request): Promise<Response> {
+  const decoded = await decodeNode(hex(required(request.node_cbor, "node_cbor")));
+  return {
+    node_document_cbor: bytesToHex(decoded.documentBytes),
+    node_signature_input: bytesToHex(buildNodeSignatureInput(decoded.kind, decoded.documentBytes)),
+    publisher_node_signature: bytesToHex(decoded.signature),
+    media_container_cbor: bytesToHex(decoded.mediaContainer ?? new Uint8Array()),
+    payload_hash: bytesToHex(decoded.document.payloadHash),
+    refs: decoded.document.refs.map((ref) => ({ node_id: ref.nodeId.toString(10), seed_hash: bytesToHex(ref.seedHash) }))
+  };
 }
 
 function required(value: string | undefined, name: string): string {

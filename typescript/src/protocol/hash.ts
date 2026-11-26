@@ -1,4 +1,7 @@
 import { sha256 as nobleSha256, sha512 as nobleSha512 } from "@noble/hashes/sha2.js";
+import { createSeed } from "masterseed";
+import { ERROR_CODES, streamSeedError } from "./errors.js";
+import { newDigest } from "./ids.js";
 
 /**
  * SHA-256/SHA-512 适配层。
@@ -12,6 +15,20 @@ export function sha256(input: Uint8Array): Uint8Array {
 
 export function sha512(input: Uint8Array): Uint8Array {
   return new Uint8Array(nobleSha512(input));
+}
+
+/** Compute the MasterSeed Seed Hash of exact complete-file bytes. */
+export async function masterSeedHash(input: Uint8Array, signal?: AbortSignal): Promise<ReturnType<typeof newDigest>> {
+  const snapshot = new Uint8Array(input);
+  try {
+    const info = await createSeed([snapshot], { write() {} }, signal);
+    return newDigest(info.seedHash.toBytes());
+  } catch (error) {
+    if (signal?.aborted || (typeof error === "object" && error !== null && "code" in error && error.code === "ABORTED")) {
+      throw streamSeedError(ERROR_CODES.CANCELLED, "MasterSeed Seed Hash calculation was aborted", error);
+    }
+    throw streamSeedError(ERROR_CODES.SEED_HASH_FAILURE, "MasterSeed Seed Hash calculation failed", error);
+  }
 }
 
 /** 拼接字节片段；输入不会被修改。 */

@@ -1,4 +1,4 @@
-import { copyBytes, type Digest, type PublicKey, type ReleaseSalt, type StreamID } from "../protocol/ids.js";
+import { copyBytes, type ChannelPublicKey, type Digest, type PublicKey, type ReleaseSalt, type StreamID } from "../protocol/ids.js";
 import type { WireKind } from "../protocol/constants.js";
 import { createDecodedNode, type DecodedNode, type NodeDocument } from "../node/types.js";
 import { createDecodedProgram, type DecodedProgram, type ProgramInfo } from "../program/types.js";
@@ -66,7 +66,9 @@ function cloneArtifactValue(value: ArtifactValue): ArtifactValue {
     cloneDocument(value.document),
     value.documentBytes,
     value.signature,
-    value.payload,
+    value.seedHash,
+    value.mediaContainer,
+    value.mediaBlocks,
     value.objectBytes
   );
 }
@@ -75,10 +77,12 @@ function cloneProgramInfo(info: ProgramInfo): ProgramInfo {
   return {
     name: info.name,
     publishedAtMs: info.publishedAtMs,
-    publisherPublicKey: copyBytes(info.publisherPublicKey) as PublicKey,
+    nodePublisherKey: copyBytes(info.nodePublisherKey) as PublicKey,
     description: info.description,
-    coverSeedHash: copyBytes(info.coverSeedHash) as Digest,
-    releaseSalt: copyBytes(info.releaseSalt) as ReleaseSalt
+    coverMediaType: info.coverMediaType,
+    coverBytes: copyBytes(info.coverBytes),
+    releaseSalt: copyBytes(info.releaseSalt) as ReleaseSalt,
+    channelPublisherKey: copyBytes(info.channelPublisherKey) as ChannelPublicKey
   };
 }
 
@@ -88,6 +92,7 @@ function cloneDocument(document: NodeDocument): NodeDocument {
     nodeId: document.nodeId,
     publisherPublicKey: copyBytes(document.publisherPublicKey) as PublicKey,
     payloadSize: document.payloadSize,
-    payloadHash: copyBytes(document.payloadHash) as Digest
+    payloadHash: copyBytes(document.payloadHash) as Digest,
+    refs: document.refs.map((ref) => ({ nodeId: ref.nodeId, seedHash: copyBytes(ref.seedHash) as Digest }))
   };
 }

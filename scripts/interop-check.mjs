@@ -24,8 +24,8 @@ try {
   assertOK(goFixture, "Go fixture generation");
   assertOK(tsFixture, "TypeScript fixture generation");
   assert.deepEqual(
-    { program_cbor: goFixture.program_cbor, stream_id: goFixture.stream_id, nodes: goFixture.nodes },
-    { program_cbor: tsFixture.program_cbor, stream_id: tsFixture.stream_id, nodes: tsFixture.nodes },
+    { program_cbor: goFixture.program_cbor, stream_id: goFixture.stream_id, nodes: goFixture.nodes, node_ids: goFixture.node_ids, node_seed_hashes: goFixture.node_seed_hashes },
+    { program_cbor: tsFixture.program_cbor, stream_id: tsFixture.stream_id, nodes: tsFixture.nodes, node_ids: tsFixture.node_ids, node_seed_hashes: tsFixture.node_seed_hashes },
     "live Go/TypeScript generation differs"
   );
 
@@ -40,8 +40,8 @@ try {
   const alteredNodeList = [...goFixture.nodes];
   alteredNodeList[0] = flipLastByte(alteredNodeList[0]);
   const alteredNodeRequest = { op: "verify", ...goFixture, nodes: alteredNodeList };
-  assertCode(await request(go, alteredNodeRequest), "PAYLOAD_HASH_MISMATCH", "Go altered Node");
-  assertCode(await request(ts, alteredNodeRequest), "PAYLOAD_HASH_MISMATCH", "TypeScript altered Node");
+  assertCode(await request(go, alteredNodeRequest), "SEED_HASH_MISMATCH", "Go altered Node");
+  assertCode(await request(ts, alteredNodeRequest), "SEED_HASH_MISMATCH", "TypeScript altered Node");
 
   assertOK(await request(go, {
     op: "resolver",
@@ -57,13 +57,13 @@ try {
     op: "resolver_reader",
     stream_id: tsFixture.stream_id,
     program_cbor: tsFixture.program_cbor,
-    max_bytes: 128 * 1024
+    max_bytes: 1024 * 1024 + 128 * 1024
   }), "Go streaming resolver consumes TypeScript ProgramInfo");
   assertOK(await request(ts, {
     op: "resolver_reader",
     stream_id: goFixture.stream_id,
     program_cbor: goFixture.program_cbor,
-    max_bytes: 128 * 1024
+    max_bytes: 1024 * 1024 + 128 * 1024
   }), "TypeScript streaming resolver consumes Go ProgramInfo");
 
   const smallLimit = Math.floor(goFixture.program_cbor.length / 4);

@@ -1,7 +1,7 @@
 {
   "name": "streamseed",
   "version": "0.1.0",
-  "description": "StreamSeed V1 publisher-authenticated headerless sequential block-stream SDK",
+  "description": "StreamSeed V1 publisher-authenticated headerless sequential media-block stream SDK",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -22,14 +22,20 @@
     "dist/internal/ed25519.d.ts",
     "dist/internal/abort.js",
     "dist/internal/abort.d.ts",
+    "dist/internal/secp256k1.js",
+    "dist/internal/secp256k1.d.ts",
     "dist/node/codec.js",
     "dist/node/codec.d.ts",
     "dist/node/document.js",
     "dist/node/document.d.ts",
+    "dist/node/media.js",
+    "dist/node/media.d.ts",
     "dist/node/sequence.js",
     "dist/node/sequence.d.ts",
     "dist/node/types.js",
     "dist/node/types.d.ts",
+    "dist/control/control.js",
+    "dist/control/control.d.ts",
     "dist/program/codec.js",
     "dist/program/codec.d.ts",
     "dist/program/resolver.js",
@@ -56,8 +62,8 @@
     "build:test": "tsc -p tsconfig.test.json",
     "test:runtime": "node --test dist-test/test/*.test.js",
     "check:browser": "node scripts/browser-bundle.mjs",
-    "check": "npm run build && npm run build:test && npm run test:runtime && npm run check:browser",
-    "pack:check": "npm pack --dry-run"
+    "check": "pnpm run build && pnpm run build:test && pnpm run test:runtime && pnpm run check:browser",
+    "pack:check": "pnpm pack --dry-run"
   },
   "engines": {
     "node": ">=20"
@@ -65,7 +71,8 @@
   "license": "AGPL-3.0-only",
   "dependencies": {
     "@noble/curves": "2.4.0",
-    "@noble/hashes": "2.4.0"
+    "@noble/hashes": "2.4.0",
+    "masterseed": "1.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

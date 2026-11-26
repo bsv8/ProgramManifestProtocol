@@ -9,9 +9,9 @@ go test ./...
 go vet ./...
 
 cd "$repo_dir/typescript"
-npm ci
-npm run check
-npm run pack:check
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm run pack:check
 
 cd "$repo_dir"
 node scripts/interop-check.mjs

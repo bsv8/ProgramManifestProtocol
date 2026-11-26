@@ -1,4 +1,4 @@
-import { copyBytes, type Digest, type PublicKey, type ReleaseSalt, type StreamID } from "../protocol/ids.js";
+import { copyBytes, type ChannelPublicKey, type PublicKey, type ReleaseSalt, type StreamID } from "../protocol/ids.js";
 
 /** 参与 stream ID 计算的不可变节目发行信息。 */
 export interface ProgramInfo {
@@ -7,13 +7,17 @@ export interface ProgramInfo {
   /** 发布者声明的 Unix Epoch 毫秒，完整 uint64。 */
   publishedAtMs: bigint;
   /** 签署 Node 的严格 Ed25519 公钥。 */
-  publisherPublicKey: PublicKey;
+  nodePublisherKey: PublicKey;
   /** NFC 规范化后的节目简介，可以为空。 */
   description: string;
-  /** 封面 MasterSeed 的 32 字节 raw seed hash。 */
-  coverSeedHash: Digest;
+  /** image/jpeg、image/png 或 image/webp。 */
+  coverMediaType: string;
+  /** 内嵌封面原始字节，最多 1 MiB。 */
+  coverBytes: Uint8Array;
   /** 本次发行的非全零随机盐。 */
   releaseSalt: ReleaseSalt;
+  /** 签署 Channel 公共消息的压缩 secp256k1 公钥。 */
+  channelPublisherKey: ChannelPublicKey;
 }
 
 const PROGRAM_OBJECT_TOKEN: unique symbol = Symbol("streamseed.program-object");
@@ -21,7 +25,7 @@ const DECODED_PROGRAM_TOKEN: unique symbol = Symbol("streamseed.decoded-program"
 const VERIFIED_PROGRAM_TOKEN: unique symbol = Symbol("streamseed.verified-program");
 const verifiedProgramInstances = new WeakSet<VerifiedProgram>();
 
-/** 构造成功的完整 ProgramInfo CBOR 和 stream ID。byte getter 返回副本。 */
+/** 构造成功的完整 ProgramInfo CBOR 和 MasterSeed stream ID。byte getter 返回副本。 */
 export class ProgramObject {
   readonly #storedInfo: ProgramInfo;
   readonly #storedStreamId: StreamID;
@@ -37,13 +41,11 @@ export class ProgramObject {
   }
 
   get info(): ProgramInfo { return cloneProgramInfo(this.#storedInfo); }
-
   get streamId(): StreamID { return copyBytes(this.#storedStreamId); }
-
   get bytes(): Uint8Array { return copyBytes(this.#storedBytes); }
 }
 
-/** 严格解析但尚未通过目标 hash 验证的 ProgramInfo；byte getter 返回副本。 */
+/** 严格解析但尚未通过目标 Seed Hash 验证的 ProgramInfo；byte getter 返回副本。 */
 export class DecodedProgram {
   readonly #storedInfo: ProgramInfo;
   readonly #storedObjectBytes: Uint8Array;
@@ -57,16 +59,10 @@ export class DecodedProgram {
   }
 
   get info(): ProgramInfo { return cloneProgramInfo(this.#storedInfo); }
-
   get objectBytes(): Uint8Array { return copyBytes(this.#storedObjectBytes); }
 }
 
-/**
- * 已与 expected stream ID 做 exact SHA-256 校验的 ProgramInfo。
- *
- * 构造器需要模块私有 token，且实例还要通过 WeakSet 认证；普通对象字面量、
- * 复制字段或自行实现同名接口都不能作为 VerifyNode 的信任输入。
- */
+/** 已与 expected stream ID 做 MasterSeed Seed Hash 校验的 ProgramInfo。 */
 export class VerifiedProgram {
   readonly #storedInfo: ProgramInfo;
   readonly #storedStreamId: StreamID;
@@ -82,13 +78,8 @@ export class VerifiedProgram {
     Object.freeze(this);
   }
 
-  /** 返回节目发行信息副本；其中的字节字段也会复制。 */
   get info(): ProgramInfo { return cloneProgramInfo(this.#storedInfo); }
-
-  /** 返回已绑定的 stream ID 副本。 */
   get streamId(): StreamID { return copyBytes(this.#storedStreamId); }
-
-  /** 返回通过验证的完整 ProgramInfo CBOR 副本。 */
   get objectBytes(): Uint8Array { return copyBytes(this.#storedObjectBytes); }
 }
 
@@ -116,13 +107,16 @@ export function isVerifiedProgram(value: unknown): value is VerifiedProgram {
   return typeof value === "object" && value !== null && verifiedProgramInstances.has(value as VerifiedProgram);
 }
 
-function cloneProgramInfo(info: ProgramInfo): ProgramInfo {
+/** @internal 供 node codec 使用；不从 SDK 根入口导出。 */
+export function cloneProgramInfo(info: ProgramInfo): ProgramInfo {
   return {
     name: info.name,
     publishedAtMs: info.publishedAtMs,
-    publisherPublicKey: copyBytes(info.publisherPublicKey),
+    nodePublisherKey: copyBytes(info.nodePublisherKey),
     description: info.description,
-    coverSeedHash: copyBytes(info.coverSeedHash),
-    releaseSalt: copyBytes(info.releaseSalt)
+    coverMediaType: info.coverMediaType,
+    coverBytes: copyBytes(info.coverBytes),
+    releaseSalt: copyBytes(info.releaseSalt),
+    channelPublisherKey: copyBytes(info.channelPublisherKey)
   };
 }

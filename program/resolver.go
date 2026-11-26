@@ -52,7 +52,7 @@ func ResolveProgramWithMaxBytes(ctx context.Context, streamID protocol.StreamID,
 	if len(object) > maxBytes {
 		return VerifiedProgram{}, protocol.NewError(protocol.ErrorFieldTooLarge, fmt.Errorf("program object size %d exceeds %d", len(object), maxBytes))
 	}
-	return VerifyProgramObject(streamID, object)
+	return VerifyProgramObjectContext(ctx, streamID, object)
 }
 
 // ResolveProgramReader 流式获取并验证 ProgramInfo。
@@ -87,7 +87,7 @@ func ResolveProgramReader(ctx context.Context, streamID protocol.StreamID, gette
 	if len(object) > maxBytes {
 		return VerifiedProgram{}, protocol.NewError(protocol.ErrorFieldTooLarge, fmt.Errorf("program object size exceeds %d", maxBytes))
 	}
-	return VerifyProgramObject(streamID, object)
+	return VerifyProgramObjectContext(ctx, streamID, object)
 }
 
 // ResolveProgramWithGetter 适配实现 Getter 接口的对象。

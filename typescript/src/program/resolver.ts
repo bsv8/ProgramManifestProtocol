@@ -48,7 +48,7 @@ export async function resolveProgramWithMaxBytes(
   checkAbort(signal);
   if (!(object instanceof Uint8Array)) throw streamSeedError(ERROR_CODES.READ_FAILURE, "GetByHash did not return Uint8Array");
   if (object.length > maxBytes) throw streamSeedError(ERROR_CODES.FIELD_TOO_LARGE, `program object exceeds ${maxBytes} bytes`);
-  return verifyProgramObject(expected, object);
+  return verifyProgramObject(expected, object, signal);
 }
 
 /**
@@ -81,7 +81,7 @@ export async function resolveProgramReader(
     throw mapReadError(error, signal);
   }
   checkAbort(signal);
-  return verifyProgramObject(expected, object);
+  return verifyProgramObject(expected, object, signal);
 }
 
 function validateMaxBytes(maxBytes: number): void {

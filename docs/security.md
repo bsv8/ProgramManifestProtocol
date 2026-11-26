@@ -4,49 +4,59 @@
 
 ```text
 exact ProgramInfo CBOR
-        │ SHA-256
+        │ MasterSeed.CreateSeed
         ▼
 known stream_id ──► VerifyProgramObject
         │
-        └─ publisher_public_key
-                 │ 绑定 NodeDocument / Ed25519 Node 签名
+        ├─ nodePublisherKey (Ed25519)
+        └─ channelPublisherKey (compressed secp256k1)
+                 │
                  ▼
-        VerifyNode(expected stream_id, verified program)
+exact Node CBOR ──► MasterSeed Seed Hash + VerifyNodeObject
+                 │
+                 ├─ stream_id / node_id / refs
+                 ├─ media container size + SHA-256
+                 └─ Ed25519 signature over Kind + exact NodeDocument
 ```
 
-ProgramInfo 没有额外节目签名。已知 `stream_id` 首先认证的是不可变 ProgramInfo bytes；其中的公钥再
-用于认证 Node。Node 自带公钥本身不能证明它属于目标 stream，必须同时比较 expected stream ID、
-`VerifiedProgram` 公钥、payload size/hash 和签名。
+ProgramInfo 没有额外节目签名。已知 stream ID 首先认证不可变 ProgramInfo 字节；其中的节点公钥用于认证 Node，Channel 公钥用于认证接入层公共消息。Node 自带公钥不能单独证明它属于目标流。
 
-`VerifiedProgram` 在 Go 中带有 SDK 内部验证令牌，在 TypeScript 中同时使用模块私有 token 和 `WeakSet`；
-调用方可以复制 getter 返回值，但不能用普通字段对象绕过 `VerifyProgramObject`。`VerifiedNode` 与
-`Artifact` 的二进制 getter 同样返回副本。
+## 两种摘要不能混用
+
+- **文件身份**：ProgramInfo、DATA、END 的完整 exact CBOR 字节经官方 MasterSeed SDK 分块后取 Seed Hash。
+- **媒体内容摘要**：DATA 的 exact `[bstr, ...]` 容器 CBOR 使用普通 SHA-256。
+- **END 空摘要**：NodeDocument 的 `payloadHash=SHA-256(empty)`；END 完整文件的 MasterSeed Seed Hash 不是空摘要。
+
+MasterSeed 固定按 256 KiB 对完整文件分块。`HashSeed`/`hashSeed` 只对 seed 字节求 SHA-256，不能替代完整文件 Seed Hash。
 
 ## 严格 profile
 
 - 只接受 RFC 8949 core deterministic CBOR 的 definite-length fixed arrays。
 - 拒绝 map、tag、float、simple value、indefinite-length、非最短整数/长度和 trailing bytes。
 - 名称/简介构造时 NFC 规范化，解析时拒绝非 NFC；文本按 UTF-8 严格处理。
-- Ed25519 公钥为严格 32 字节点编码；拒绝非规范点和小阶公钥。TypeScript 使用锁定版本的
-  `@noble/curves`，Go 使用标准库签名和独立严格编码检查。
-- 签名为严格 64 字节；拒绝非规范/小阶 `R` 以及 `S >= L`。
-- Node 签名消息包含固定 domain、版本、Kind 和 exact 子文档 bytes，DATA/END 不能换壳。
+- Ed25519 公钥拒绝非规范点和小阶公钥；签名拒绝非规范/小阶 `R` 和 `S >= L`。
+- Channel 公钥必须是 33 字节规范压缩 secp256k1 点，前缀仅允许 `02`/`03`，`x < p` 且满足曲线方程。
+- 节点签名消息包含固定 domain、版本、Kind 和 exact NodeDocument CBOR，DATA/END 不能换壳。
+- 引用必须严格为 `i-1, i-2, ...`，最多 64 条；发现同一序号不同已认证 Seed Hash 的冲突由宿主记录并停止该段连续完成判定。
 
-## 资源与密钥
+## 控制消息身份
 
-ProgramInfo 解析上限为 128 KiB，Node 完整对象有 V1 上限，DATA payload 上限为 16 MiB；子字段在分配
-前还有更小上限。SDK 不实现网络重试、缓存、DHT、供应商排名或持久化，调用方必须为这些层设置自己的
-超时和资源策略。
+`/streamseed/control/1.0.0` 上的 ProgramQuote、NodeRequest、ControlError 使用独立 `streamseed/control-signature` 域和 strict-DER/low-S secp256k1 签名。报价/错误由卖方签署，节点请求由买方签署；签名公钥必须等于已认证连接 remote key。body 内双方公钥、需求 ID/digest、节目报价 digest、序号和节点 Seed Hash 还必须由宿主交叉核对。控制流与普通 BitFS 文件流分离，控制失败不改变已建立文件会话。
 
-TypeScript 的本地 seed signer 已移至仓库测试入口，只用于测试和互操作 fixture，且不随发布包导出；它在 JavaScript
-进程内执行私钥操作，不提供生产级恒定时间或密钥隔离保证。生产环境必须实现 typed signer 对接平台
-Web Crypto、Vault、HSM 或远程签名服务。Go 本地 signer 同样只应视为便利实现。SDK 收到签名后仍会用绑定公钥本地复验。
-错误、日志和示例不应输出私钥；payload 日志应只记录长度和摘要。
+## 资源与不可变输入
 
-TypeScript 的 SHA-256/SHA-512 和 Ed25519 验证不再使用仓库自研实现；适配层依赖锁定的成熟密码库。
-Node runner、测试 signer 和固定 seed 不属于发布者密钥保护方案。
+ProgramInfo 上限为 1 MiB + 128 KiB；DATA 完整媒体容器上限为 16 MiB、最多 4096 项；完整 Node 上限为 16 MiB + 4096。数组项数和字段长度在分配相应结构前检查。
 
-对 ProgramInfo 使用普通 bytes getter 时，大小检查发生在 getter 返回之后；如需防止供应商在返回前分配
-超大对象，使用 `ResolveProgramReader` / `resolveProgramReader` 的受限流式读取接口。
+TypeScript 在异步 MasterSeed 计算前复制输入快照，确保“被哈希的字节”和“被解析的字节”一致。`NodeBuilder` 在入队时复制媒体块，避免排队期间输入被修改。Go/TS 的封面、公钥、refs、媒体块和 exact bytes getter 均返回深拷贝。
 
-固定测试 seed 是公开 RFC 8032 TEST-ONLY 材料，绝不能用于生产发行。
+bytes getter 只能在回调返回后检查大小；需要限制供应商读取阶段内存时使用 `ResolveProgramReader` / `resolveProgramReader`。
+
+## 宿主验收复用
+
+`VerifyNodeObjectWithSeedHash` / `verifyNodeObjectWithSeedHash` 仅用于宿主已经通过 BitFS 完成完整文件组装、Seed Hash、块和长度验收的场景。调用方必须保证传入不可变字节；其他场景必须使用会重新计算 MasterSeed 的 `VerifyNodeObject` / `verifyNodeObject`。
+
+## 密钥与测试材料
+
+TypeScript 本地 seed signer 只存在于仓库测试入口，不随生产包导出。Go 本地 signer 同样只应视为便利实现。生产环境必须实现 typed signer 并接入平台 Web Crypto、Vault、HSM 或远程签名服务。SDK 收到签名后仍会用绑定公钥本地复验。
+
+固定测试 seed 是公开 RFC 8032 TEST-ONLY 材料，绝不能用于生产发行。错误、日志和示例不得输出私钥；媒体日志只记录长度和摘要。

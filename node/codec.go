@@ -14,23 +14,24 @@ import (
 )
 
 // BuildDataNode 构造、签署并本地复验一个 DATA Node。
-func BuildDataNode(ctx context.Context, fields NodeFields, payload []byte, signer NodeSigner) (BuiltNode, error) {
+func BuildDataNode(ctx context.Context, fields NodeFields, mediaBlocks [][]byte, signer NodeSigner) (BuiltNode, error) {
 	if err := contextError(ctx); err != nil {
 		return BuiltNode{}, err
 	}
-	if len(payload) == 0 || len(payload) > protocol.MaxPayloadBytes {
-		return BuiltNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("DATA payload length %d", len(payload)))
+	mediaContainer, err := encodeMediaContainer(mediaBlocks)
+	if err != nil {
+		return BuiltNode{}, err
 	}
-	payloadCopy := append([]byte(nil), payload...)
-	hash := sha256.Sum256(payloadCopy)
+	hash := sha256.Sum256(mediaContainer)
 	document := NodeDocument{
 		StreamID:           fields.StreamID,
 		NodeID:             fields.NodeID,
 		PublisherPublicKey: fields.PublisherPublicKey,
-		PayloadSize:        uint64(len(payload)),
+		PayloadSize:        uint64(len(mediaContainer)),
 		PayloadHash:        protocol.Digest(hash),
+		Refs:               cloneNodeRefs(fields.Refs),
 	}
-	return buildNode(ctx, protocol.KindDataNode, document, payloadCopy, signer)
+	return buildNode(ctx, protocol.KindDataNode, document, mediaContainer, cloneMediaBlocks(mediaBlocks), signer)
 }
 
 // BuildEndNode 构造、签署并本地复验一个 END Node。
@@ -44,43 +45,52 @@ func BuildEndNode(ctx context.Context, fields NodeFields, signer NodeSigner) (Bu
 		PublisherPublicKey: fields.PublisherPublicKey,
 		PayloadSize:        0,
 		PayloadHash:        protocol.Digest(protocol.EmptyPayloadHash()),
+		Refs:               cloneNodeRefs(fields.Refs),
 	}
-	return buildNode(ctx, protocol.KindEndNode, document, nil, signer)
+	return buildNode(ctx, protocol.KindEndNode, document, nil, nil, signer)
 }
 
 // EncodeDataNode 编码一个 DATA Node。它不会把签名验证为属于某个 ProgramInfo。
 func EncodeDataNode(value DecodedNode) ([]byte, error) {
-	if value.Kind != protocol.KindDataNode {
-		return nil, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("expected DATA Node, got %d", value.Kind))
+	if value.Kind() != protocol.KindDataNode {
+		return nil, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("expected DATA Node, got %d", value.Kind()))
 	}
-	return encodeNode(value.Kind, value.Document, value.Signature, value.payload)
+	return encodeNode(value.Kind(), value.Document(), value.Signature(), value.MediaContainer())
 }
 
 // EncodeEndNode 编码一个 END Node。
 func EncodeEndNode(value DecodedNode) ([]byte, error) {
-	if value.Kind != protocol.KindEndNode {
-		return nil, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("expected END Node, got %d", value.Kind))
+	if value.Kind() != protocol.KindEndNode {
+		return nil, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("expected END Node, got %d", value.Kind()))
 	}
-	return encodeNode(value.Kind, value.Document, value.Signature, nil)
+	return encodeNode(value.Kind(), value.Document(), value.Signature(), nil)
 }
 
 // EncodeNode 按 Kind 路由到唯一的 DATA/END encoder。
 func EncodeNode(value DecodedNode) ([]byte, error) {
-	switch value.Kind {
+	switch value.Kind() {
 	case protocol.KindDataNode:
 		return EncodeDataNode(value)
 	case protocol.KindEndNode:
 		return EncodeEndNode(value)
 	default:
-		return nil, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("node kind %d", value.Kind))
+		return nil, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("node kind %d", value.Kind()))
 	}
 }
 
-// DecodeNode 严格解析单个 Node，验证其内部 payload size/hash，但不绑定目标节目或签名信任。
+// DecodeNode 严格解析单个 Node，验证其媒体容器 size/hash，但不绑定目标节目或签名信任。
 func DecodeNode(data []byte) (DecodedNode, error) {
 	if len(data) > protocol.MaxNodeObjectSize {
 		return DecodedNode{}, protocol.NewError(protocol.ErrorFieldTooLarge, fmt.Errorf("node object size %d exceeds %d", len(data), protocol.MaxNodeObjectSize))
 	}
+	seedHash, err := protocol.MasterSeedHash(data)
+	if err != nil {
+		return DecodedNode{}, err
+	}
+	return decodeNode(data, seedHash)
+}
+
+func decodeNode(data []byte, seedHash protocol.Digest) (DecodedNode, error) {
 	decoder := cborcodec.NewDecoder(data, protocol.MaxNodeObjectSize)
 	length, err := decoder.ReadArray()
 	if err != nil {
@@ -110,12 +120,9 @@ func DecodeNode(data []byte) (DecodedNode, error) {
 	if length != expectedLength {
 		return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("Node kind %d array length %d", kind, length))
 	}
-	documentBytes, err := decoder.ReadBytesMax(1024)
+	documentBytes, err := decoder.ReadBytesMax(protocol.MaxNodeDocumentSize)
 	if err != nil {
 		return DecodedNode{}, err
-	}
-	if len(documentBytes) > 1024 {
-		return DecodedNode{}, protocol.NewError(protocol.ErrorFieldTooLarge, fmt.Errorf("node document size %d", len(documentBytes)))
 	}
 	document, err := DecodeNodeDocument(documentBytes)
 	if err != nil {
@@ -129,28 +136,31 @@ func DecodeNode(data []byte) (DecodedNode, error) {
 	if err != nil {
 		return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidSignature, err)
 	}
-	var payload []byte
+	var mediaContainer []byte
+	var mediaBlocks [][]byte
 	if kind == protocol.KindDataNode {
-		payload, err = decoder.ReadBytesMax(protocol.MaxPayloadBytes)
+		mediaContainer, err = decoder.ReadBytesMax(protocol.MaxMediaContainerBytes)
 		if err != nil {
 			return DecodedNode{}, err
 		}
-		if len(payload) == 0 {
-			return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("DATA payload cannot be empty"))
+		mediaBlocks, err = decodeMediaContainer(mediaContainer)
+		if err != nil {
+			return DecodedNode{}, err
 		}
-		if uint64(len(payload)) != document.PayloadSize {
-			return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("payload size %d does not match document %d", len(payload), document.PayloadSize))
+		if uint64(len(mediaContainer)) != document.PayloadSize {
+			return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("media container size %d does not match document %d", len(mediaContainer), document.PayloadSize))
 		}
-	} else if document.PayloadSize != 0 {
-		return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("END payload size must be zero"))
-	}
-	if kind == protocol.KindDataNode {
-		hash := sha256.Sum256(payload)
+		hash := sha256.Sum256(mediaContainer)
 		if !bytes.Equal(hash[:], document.PayloadHash[:]) {
-			return DecodedNode{}, protocol.NewError(protocol.ErrorPayloadHashMismatch, fmt.Errorf("payload hash does not match document"))
+			return DecodedNode{}, protocol.NewError(protocol.ErrorPayloadHashMismatch, fmt.Errorf("media container hash does not match document"))
 		}
-	} else if emptyHash := protocol.EmptyPayloadHash(); !bytes.Equal(emptyHash[:], document.PayloadHash[:]) {
-		return DecodedNode{}, protocol.NewError(protocol.ErrorPayloadHashMismatch, fmt.Errorf("END payload hash must be SHA-256(empty)"))
+	} else {
+		if document.PayloadSize != 0 {
+			return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("END media container size must be zero"))
+		}
+		if emptyHash := protocol.EmptyPayloadHash(); !bytes.Equal(emptyHash[:], document.PayloadHash[:]) {
+			return DecodedNode{}, protocol.NewError(protocol.ErrorPayloadHashMismatch, fmt.Errorf("END payload hash must be SHA-256(empty)"))
+		}
 	}
 	if !ed25519strict.IsValidSignatureEncoding(signature[:]) {
 		return DecodedNode{}, protocol.NewError(protocol.ErrorInvalidSignature, fmt.Errorf("signature has a non-canonical point or S"))
@@ -159,12 +169,14 @@ func DecodeNode(data []byte) (DecodedNode, error) {
 		return DecodedNode{}, err
 	}
 	value := DecodedNode{
-		Kind:          kind,
-		Document:      document,
-		documentBytes: append([]byte(nil), documentBytes...),
-		Signature:     signature,
-		payload:       append([]byte(nil), payload...),
-		objectBytes:   append([]byte(nil), data...),
+		kind:           kind,
+		document:       cloneDocument(document),
+		documentBytes:  append([]byte(nil), documentBytes...),
+		signature:      signature,
+		seedHash:       seedHash,
+		mediaContainer: append([]byte(nil), mediaContainer...),
+		mediaBlocks:    cloneMediaBlocks(mediaBlocks),
+		objectBytes:    append([]byte(nil), data...),
 	}
 	canonical, err := EncodeNode(value)
 	if err != nil {
@@ -176,42 +188,70 @@ func DecodeNode(data []byte) (DecodedNode, error) {
 	return value, nil
 }
 
-// VerifyNode 验证目标 stream、ProgramInfo 公钥、payload 绑定和 Node 签名。
-// Node 不依赖 Node 0 或任何前序历史即可独立验证。
-func VerifyNode(data []byte, expectedStreamID protocol.StreamID, verifiedProgram program.VerifiedProgram) (VerifiedNode, error) {
+// VerifyNodeObject 验证完整节点文件的期望 Seed Hash、期望序号、节目公钥和签名。
+// 引用结构、媒体容器大小与摘要在 DecodeNode 中一并严格校验。
+func VerifyNodeObject(data []byte, expectedSeedHash protocol.Digest, expectedNodeID protocol.NodeID, verifiedProgram program.VerifiedProgram) (VerifiedNode, error) {
+	if len(data) > protocol.MaxNodeObjectSize {
+		return VerifiedNode{}, protocol.NewError(protocol.ErrorFieldTooLarge, fmt.Errorf("node object size %d exceeds %d", len(data), protocol.MaxNodeObjectSize))
+	}
+	seedHash, err := protocol.MasterSeedHash(data)
+	if err != nil {
+		return VerifiedNode{}, err
+	}
+	if !seedHash.Equal(expectedSeedHash) {
+		return VerifiedNode{}, protocol.NewError(protocol.ErrorSeedHashMismatch, fmt.Errorf("node MasterSeed hash does not match expected seed hash"))
+	}
+	return verifyNodeObjectSemantics(data, seedHash, expectedNodeID, verifiedProgram)
+}
+
+// VerifyNodeObjectWithSeedHash 使用调用方已经通过 BitFS 完整组装与验收的
+// Seed Hash 执行同一节点语义验证，避免重复计算 MasterSeed。调用方必须保证
+// data 是不可变字节且确实已对 expectedSeedHash 完成完整文件验收；其他场景
+// 必须使用 VerifyNodeObject。
+func VerifyNodeObjectWithSeedHash(data []byte, expectedSeedHash protocol.Digest, expectedNodeID protocol.NodeID, verifiedProgram program.VerifiedProgram) (VerifiedNode, error) {
+	return verifyNodeObjectSemantics(data, expectedSeedHash, expectedNodeID, verifiedProgram)
+}
+
+func verifyNodeObjectSemantics(data []byte, seedHash protocol.Digest, expectedNodeID protocol.NodeID, verifiedProgram program.VerifiedProgram) (VerifiedNode, error) {
 	if !verifiedProgram.IsAuthenticated() {
 		return VerifiedNode{}, protocol.NewError(protocol.ErrorInvalidVerifiedProgram, fmt.Errorf("VerifiedProgram was not created by VerifyProgramObject"))
 	}
-	decoded, err := DecodeNode(data)
+	if len(data) > protocol.MaxNodeObjectSize {
+		return VerifiedNode{}, protocol.NewError(protocol.ErrorFieldTooLarge, fmt.Errorf("node object size %d exceeds %d", len(data), protocol.MaxNodeObjectSize))
+	}
+	decoded, err := decodeNode(data, seedHash)
 	if err != nil {
 		return VerifiedNode{}, err
 	}
-	if !expectedStreamID.Equal(verifiedProgram.StreamID()) {
-		return VerifiedNode{}, protocol.NewError(protocol.ErrorStreamIDMismatch, fmt.Errorf("expected stream ID does not match verified ProgramInfo"))
+	if !decoded.document.StreamID.Equal(verifiedProgram.StreamID()) {
+		return VerifiedNode{}, protocol.NewError(protocol.ErrorStreamIDMismatch, fmt.Errorf("Node stream ID does not match VerifiedProgram"))
 	}
-	if !decoded.Document.StreamID.Equal(expectedStreamID) {
-		return VerifiedNode{}, protocol.NewError(protocol.ErrorStreamIDMismatch, fmt.Errorf("Node stream ID does not match expected stream ID"))
-	}
-	if !decoded.Document.PublisherPublicKey.Equal(verifiedProgram.PublisherPublicKey()) {
+	if !decoded.document.PublisherPublicKey.Equal(verifiedProgram.NodePublisherKey()) {
 		return VerifiedNode{}, protocol.NewError(protocol.ErrorPublisherKeyMismatch, fmt.Errorf("Node publisher key does not match ProgramInfo"))
 	}
-	signingInput, err := BuildNodeSignatureInput(decoded.Kind, decoded.documentBytes)
+	if decoded.document.NodeID != expectedNodeID {
+		return VerifiedNode{}, protocol.NewError(protocol.ErrorNodeIDMismatch, fmt.Errorf("Node ID %d does not match expected %d", decoded.document.NodeID, expectedNodeID))
+	}
+	signingInput, err := BuildNodeSignatureInput(decoded.kind, decoded.documentBytes)
 	if err != nil {
 		return VerifiedNode{}, err
 	}
-	if !ed25519strict.Verify(decoded.Document.PublisherPublicKey[:], signingInput, decoded.Signature[:]) {
+	if !ed25519strict.Verify(decoded.document.PublisherPublicKey[:], signingInput, decoded.signature[:]) {
 		return VerifiedNode{}, protocol.NewError(protocol.ErrorSignatureMismatch, fmt.Errorf("Node signature verification failed"))
 	}
 	return VerifiedNode{
-		Kind:        decoded.Kind,
-		Document:    decoded.Document,
-		Signature:   decoded.Signature,
-		payload:     append([]byte(nil), decoded.payload...),
-		objectBytes: append([]byte(nil), data...),
+		kind:           decoded.kind,
+		document:       cloneDocument(decoded.document),
+		documentBytes:  append([]byte(nil), decoded.documentBytes...),
+		signature:      decoded.signature,
+		seedHash:       seedHash,
+		mediaContainer: append([]byte(nil), decoded.mediaContainer...),
+		mediaBlocks:    cloneMediaBlocks(decoded.mediaBlocks),
+		objectBytes:    append([]byte(nil), data...),
 	}, nil
 }
 
-func buildNode(ctx context.Context, kind protocol.Kind, document NodeDocument, payload []byte, signer NodeSigner) (BuiltNode, error) {
+func buildNode(ctx context.Context, kind protocol.Kind, document NodeDocument, mediaContainer []byte, mediaBlocks [][]byte, signer NodeSigner) (BuiltNode, error) {
 	if signer == nil {
 		return BuiltNode{}, protocol.NewError(protocol.ErrorSignerFailure, fmt.Errorf("nil NodeSigner"))
 	}
@@ -226,7 +266,7 @@ func buildNode(ctx context.Context, kind protocol.Kind, document NodeDocument, p
 	if err != nil {
 		return BuiltNode{}, err
 	}
-	signature, err := signer.SignNode(ctx, NodeSigningFields{Kind: kind, Document: document})
+	signature, err := signer.SignNode(ctx, NodeSigningFields{Kind: kind, Document: cloneDocument(document)})
 	if err != nil {
 		if contextErr := contextError(ctx); contextErr != nil {
 			return BuiltNode{}, contextErr
@@ -250,13 +290,18 @@ func buildNode(ctx context.Context, kind protocol.Kind, document NodeDocument, p
 		return BuiltNode{}, protocol.NewError(protocol.ErrorSignatureMismatch, fmt.Errorf("signer returned a signature that does not verify"))
 	}
 	value := BuiltNode{
-		Kind:          kind,
-		Document:      document,
-		documentBytes: append([]byte(nil), documentBytes...),
-		Signature:     signature,
-		payload:       append([]byte(nil), payload...),
+		kind:           kind,
+		document:       cloneDocument(document),
+		documentBytes:  append([]byte(nil), documentBytes...),
+		signature:      signature,
+		mediaContainer: append([]byte(nil), mediaContainer...),
+		mediaBlocks:    cloneMediaBlocks(mediaBlocks),
 	}
 	value.objectBytes, err = EncodeNode(value)
+	if err != nil {
+		return BuiltNode{}, err
+	}
+	value.seedHash, err = protocol.MasterSeedHashContext(ctx, value.objectBytes)
 	if err != nil {
 		return BuiltNode{}, err
 	}
@@ -266,7 +311,7 @@ func buildNode(ctx context.Context, kind protocol.Kind, document NodeDocument, p
 	return value, nil
 }
 
-func encodeNode(kind protocol.Kind, document NodeDocument, signature protocol.Signature, payload []byte) ([]byte, error) {
+func encodeNode(kind protocol.Kind, document NodeDocument, signature protocol.Signature, mediaContainer []byte) ([]byte, error) {
 	documentBytes, err := EncodeNodeDocument(document)
 	if err != nil {
 		return nil, err
@@ -275,23 +320,23 @@ func encodeNode(kind protocol.Kind, document NodeDocument, signature protocol.Si
 		return nil, protocol.NewError(protocol.ErrorInvalidSignature, fmt.Errorf("invalid signature encoding"))
 	}
 	if kind == protocol.KindDataNode {
-		if len(payload) == 0 || len(payload) > protocol.MaxPayloadBytes {
-			return nil, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("DATA payload length %d", len(payload)))
+		if len(mediaContainer) == 0 || len(mediaContainer) > protocol.MaxMediaContainerBytes {
+			return nil, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("invalid DATA media container"))
 		}
-		if uint64(len(payload)) != document.PayloadSize {
-			return nil, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("payload size mismatch"))
+		if uint64(len(mediaContainer)) != document.PayloadSize {
+			return nil, protocol.NewError(protocol.ErrorInvalidLength, fmt.Errorf("media container size mismatch"))
 		}
-		hash := sha256.Sum256(payload)
+		hash := sha256.Sum256(mediaContainer)
 		if !bytes.Equal(hash[:], document.PayloadHash[:]) {
-			return nil, protocol.NewError(protocol.ErrorPayloadHashMismatch, fmt.Errorf("payload hash mismatch"))
+			return nil, protocol.NewError(protocol.ErrorPayloadHashMismatch, fmt.Errorf("media container hash mismatch"))
 		}
-		encoder := cborcodec.NewEncoder(len(payload) + len(documentBytes) + 80)
+		encoder := cborcodec.NewEncoder(len(mediaContainer) + len(documentBytes) + 80)
 		encoder.Array(protocol.DataNodeArrayLength)
 		encoder.Uint(protocol.WireVersion)
 		encoder.Uint(uint64(protocol.KindDataNode))
 		encoder.Bytes(documentBytes)
 		encoder.Bytes(signature[:])
-		encoder.Bytes(payload)
+		encoder.Bytes(mediaContainer)
 		return encoder.BytesCopy(), nil
 	}
 	if kind == protocol.KindEndNode {

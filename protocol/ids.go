@@ -9,16 +9,21 @@ import (
 	"io"
 	"math"
 	"strconv"
+
+	"github.com/bsv8/StreamSeed/internal/secp256k1strict"
 )
 
 // Digest 是不可变语义上的 32 字节 SHA-256 原始摘要。
 type Digest [DigestSize]byte
 
-// StreamID 是由完整 ProgramInfo CBOR 的 SHA-256 得到的 32 字节 ID。
+// StreamID 是由完整 ProgramInfo CBOR 的 MasterSeed Seed Hash 得到的 32 字节 ID。
 type StreamID [DigestSize]byte
 
 // PublicKey 是严格 Ed25519 公钥的 32 字节编码。
-type PublicKey [DigestSize]byte
+type PublicKey [PublicKeySize]byte
+
+// ChannelPublicKey 是严格压缩 secp256k1 公钥的 33 字节编码。
+type ChannelPublicKey [ChannelPublicKeySize]byte
 
 // Signature 是严格 Ed25519 签名的 64 字节编码。
 type Signature [SignatureSize]byte
@@ -54,6 +59,19 @@ func NewPublicKey(raw []byte) (PublicKey, error) {
 	var out PublicKey
 	if len(raw) != DigestSize {
 		return out, NewError(ErrorInvalidLength, fmt.Errorf("public key length %d", len(raw)))
+	}
+	copy(out[:], raw)
+	return out, nil
+}
+
+// NewChannelPublicKey 从 raw bytes 构造压缩 secp256k1 公钥值，并复制输入。
+func NewChannelPublicKey(raw []byte) (ChannelPublicKey, error) {
+	var out ChannelPublicKey
+	if len(raw) != ChannelPublicKeySize {
+		return out, NewError(ErrorInvalidLength, fmt.Errorf("channel public key length %d", len(raw)))
+	}
+	if !secp256k1strict.IsValidCompressedPublicKey(raw) {
+		return out, NewError(ErrorInvalidPublicKey, fmt.Errorf("channel public key is not a canonical compressed secp256k1 point"))
 	}
 	copy(out[:], raw)
 	return out, nil
@@ -112,6 +130,9 @@ func (id StreamID) Bytes() []byte { return cloneBytes(id[:]) }
 // Bytes 返回公钥的独立副本。
 func (key PublicKey) Bytes() []byte { return cloneBytes(key[:]) }
 
+// Bytes 返回 Channel 公钥的独立副本。
+func (key ChannelPublicKey) Bytes() []byte { return cloneBytes(key[:]) }
+
 // Bytes 返回签名的独立副本。
 func (sig Signature) Bytes() []byte { return cloneBytes(sig[:]) }
 
@@ -126,6 +147,9 @@ func (id StreamID) Hex() string { return hex.EncodeToString(id[:]) }
 
 // Hex 返回小写公钥 hex 表示。
 func (key PublicKey) Hex() string { return hex.EncodeToString(key[:]) }
+
+// Hex 返回小写 Channel 公钥 hex 表示。
+func (key ChannelPublicKey) Hex() string { return hex.EncodeToString(key[:]) }
 
 // Hex 返回小写签名 hex 表示。
 func (sig Signature) Hex() string { return hex.EncodeToString(sig[:]) }
@@ -177,8 +201,13 @@ func (id StreamID) Equal(other StreamID) bool {
 	return subtle.ConstantTimeCompare(id[:], other[:]) == 1
 }
 
-// Equal 使用常量时间比较公钥。
+// Equal 使用常量时间比较固定公钥。
 func (key PublicKey) Equal(other PublicKey) bool {
+	return subtle.ConstantTimeCompare(key[:], other[:]) == 1
+}
+
+// Equal 使用常量时间比较 Channel 公钥。
+func (key ChannelPublicKey) Equal(other ChannelPublicKey) bool {
 	return subtle.ConstantTimeCompare(key[:], other[:]) == 1
 }
 

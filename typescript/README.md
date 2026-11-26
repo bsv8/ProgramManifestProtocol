@@ -1,104 +1,89 @@
 # streamseed
 
-StreamSeed V1 TypeScript SDK：发布者签名、无头、连续 Node 的不透明 payload 外壳。
-本包只负责 deterministic CBOR、`streamId`、Node 签名验证和按 hash 获取，不负责网络、供应商发现、缓存、播放器或 payload 内部格式。
+StreamSeed V1 TypeScript SDK：发布者签名、无头、连续媒体块节点文件。核心只负责确定性 CBOR、MasterSeed Seed Hash、节点签名验证和按 hash 获取，不实现网络、供应商发现、缓存、播放器或 BitFS 采购。
 
-一个 DATA Node 在线上只有一个 payload 字节容器；该容器可以聚合 1～N 个原始媒体包。聚合数量和包边界
-由打包者及上层媒体格式决定；`nodeId` 标识 StreamSeed Node，不标识原始媒体包，`payloadSize` 和
-`payloadHash` 针对聚合后的完整容器。
+运行环境要求 Node.js `>=20` 或支持 ES2022/Web Crypto 的现代浏览器；核心二进制接口使用 `Uint8Array`，`publishedAtMs`、`nodeId` 和 `payloadSize` 使用 `bigint`。
 
 ## 安装
 
 ```sh
-npm install streamseed
+pnpm add streamseed
 ```
-
-运行环境要求 Node.js `>=20`；核心二进制接口使用 `Uint8Array`，`publishedAtMs`、`nodeId` 和 `payloadSize` 使用 `bigint`。
 
 ## 最小流程
 
 ```ts
 import {
-  buildProgramObject,
-  verifyProgramObject,
-  verifyNode,
   NodeBuilder,
-  newDigest,
-  newReleaseSalt
+  buildProgramObject,
+  newChannelPublicKey,
+  newReleaseSalt,
+  verifyNodeObject,
+  verifyProgramObject
 } from "streamseed";
 import type { NodeSigner } from "streamseed";
 
-// 生产环境实现 NodeSigner，连接 Web Crypto、Vault、HSM 或远程签名服务。
 declare const signer: NodeSigner;
-declare const coverSeedHash: Uint8Array;
-declare const releaseSalt: Uint8Array;
-declare const payload: Uint8Array;
-const program = buildProgramObject({
-  name: "我的节目",                         // NFC 节目名称
-  publishedAtMs: 1n,                         // 发布者声明的 Unix 毫秒
-  publisherPublicKey: signer.publicKey(),    // 严格 Ed25519 公钥
-  description: "简介",                      // NFC 简介，可为空
-  coverSeedHash: newDigest(coverSeedHash),   // 32 字节封面 seed hash
-  releaseSalt: newReleaseSalt(releaseSalt)   // 非全零发行盐
+declare const coverBytes: Uint8Array;
+declare const releaseSaltBytes: Uint8Array;
+declare const channelKeyBytes: Uint8Array;
+
+const program = await buildProgramObject({
+  name: "我的节目",
+  publishedAtMs: 1n,
+  nodePublisherKey: signer.publicKey(),
+  description: "简介",
+  coverMediaType: "image/jpeg",
+  coverBytes,
+  releaseSalt: newReleaseSalt(releaseSaltBytes),
+  channelPublisherKey: newChannelPublicKey(channelKeyBytes)
 });
 
 const builder = new NodeBuilder(program.streamId, signer);
-const node = await builder.buildNextData(payload);
-const verifiedProgram = verifyProgramObject(program.streamId, program.bytes);
-const verifiedNode = verifyNode(node.objectBytes, program.streamId, verifiedProgram);
-console.log(verifiedNode.payload?.byteLength);
+const node = await builder.buildNextData([
+  new TextEncoder().encode("media block 0"),
+  new TextEncoder().encode("media block 1")
+]);
+const verifiedProgram = await verifyProgramObject(program.streamId, program.bytes);
+const verifiedNode = await verifyNodeObject(
+  node.objectBytes,
+  node.seedHash,
+  node.document.nodeId,
+  verifiedProgram
+);
+console.log(verifiedNode.mediaBlocks);
 ```
 
-`verifyProgramObject` 返回的 `VerifiedProgram` 不是普通接口对象：它只能由 SDK 验证流程生成，`verifyNode`
-会拒绝自行拼装的对象。`VerifiedProgram`、`VerifiedNode`、`Artifact` 的 byte getter 都返回副本。
+`buildProgramObject`、`verifyProgramObject`、`decodeNode`、`parseArtifact` 和 `verifyNodeObject` 都是异步 API；官方 MasterSeed `createSeed` 需要对完整文件分块。`encodeProgramInfo`、`encodeNode` 和 `decodeProgramObject` 保持同步。
+
+## 媒体块与前序引用
+
+DATA 的 `mediaContainer` 是 exact `[bstr, ...]` CBOR，`mediaBlocks` 返回其中的媒体块副本。`payloadSize`/`payloadHash` 绑定完整容器 CBOR，而不是拼接后的媒体字节。每个节点最多携带 64 条 `i-1, i-2, ...` 引用；每条引用是前序完整节点文件的 MasterSeed Seed Hash。
+
+`NodeBuilder.state()` 返回下一序号、近期引用、sealed、exhausted 和引用数量；使用 `NodeBuilder.restore(streamId, signer, state)` 恢复。默认引用最近 16 条。
+
+宿主已经通过 BitFS 验收完整文件 Seed Hash 时，可调用同步的 `verifyNodeObjectWithSeedHash(data, seedHash, nodeId, verifiedProgram)` 避免重复计算 MasterSeed。普通场景应使用 `verifyNodeObject`。
+
+## 点对点控制
+
+`buildProgramQuote`、`buildNodeRequest`、`buildControlError` 生成 `/streamseed/control/1.0.0` 上的确定性 CBOR 控制消息；`decodeControl` 严格解析，`verifyControl` 验证 strict-DER/low-S secp256k1 签名及认证 remote key。控制消息不进入普通 BitFS Artifact 流。
 
 ## 获取 ProgramInfo
 
-`resolveProgram(streamId, getByHash)` 适合已有 `Promise<Uint8Array>` 的 getter；需要在供应商读取过程中
-限制内存时使用：
+`resolveProgram(streamId, getter, signal?)` 返回已验证节目单。需要在供应商读取阶段限制内存时使用 `resolveProgramReader`，支持 `AsyncIterable<Uint8Array>` 和 `ReadableStream<Uint8Array>`。所有等待与 MasterSeed 计算都传播 `AbortSignal`，取消返回 `CANCELLED`。
 
-```ts
-const verified = await resolveProgramReader(
-  streamId,
-  async () => byteStream,       // AsyncIterable<Uint8Array> 或 ReadableStream<Uint8Array>
-  128 * 1024
-);
-```
+## 信任与复制
 
-`resolveProgramWithMaxBytes` 可为已有 bytes getter 增加返回值上限，但不能约束 getter 内部已经完成的分配。
-传入 `AbortSignal` 后，即使 signer、getter 或流读取已经进入等待，取消也会立即以 `CANCELLED` 结束 SDK
-调用；ReadableStream 会触发 `reader.cancel()`，AsyncIterable 会触发迭代器 `return()`。NodeBuilder 的
-取消和失败不会提交当前 Node ID；排队任务取消也不会提前释放内部串行链，后续 Node 仍按顺序等待。
+`VerifiedProgram` 只能由 SDK 验证流程生成；普通对象不能伪造。`VerifiedNode`、`DecodedNode`、`ProgramInfo`、`NodeDocument` 和 `Artifact` 的字节 getter 都返回深拷贝，包括封面、公钥、引用和媒体块。
 
-## signer 与安全边界
-
-生产包根入口不导出本地 seed signer。测试和互操作 fixture 如需固定 RFC 8032 seed，可显式使用
-仓库测试入口中的 `TestOnlyLocalNodeSigner`；该实现把私钥放在 JavaScript 内存中，不能作为生产
-密钥保护或 HSM 替代品。协议验证使用锁定版本的 `@noble/curves` / `@noble/hashes` 适配层。
-
-错误应读取 `StreamSeedError.code`，不要解析错误文本。常见代码包括 `STREAM_ID_MISMATCH`、
-`PUBLISHER_KEY_MISMATCH`、`PAYLOAD_HASH_MISMATCH`、`SIGNATURE_MISMATCH`、`FIELD_TOO_LARGE` 和
-`INVALID_VERIFIED_PROGRAM`。
-
-## 字段类型
-
-| 字段 | 含义 | TypeScript 类型 |
-|---|---|---|
-| `streamId` | ProgramInfo exact CBOR 的 SHA-256 | `StreamID` |
-| `nodeId` | stream 内递增编号 | `bigint` |
-| `publisherPublicKey` | Node 发布者 Ed25519 公钥 | `PublicKey` |
-| `payloadHash` | 聚合后完整 payload 字节容器的 SHA-256 | `Digest` |
-| `releaseSalt` | 本次发行的非全零随机盐 | `ReleaseSalt` |
-
-协议固定 ProgramInfo 上限为 128 KiB，单个 DATA payload 上限为 16 MiB。Node 可脱离前序 Node 独立验证；
-`NodeBuilder` 只在构造和签名复验成功后推进编号，END 成功后 sealed。
+错误应读取 `StreamSeedError.code`。常见代码包括 `SEED_HASH_MISMATCH`、`STREAM_ID_MISMATCH`、`NODE_ID_MISMATCH`、`INVALID_REFERENCE`、`INVALID_MEDIA_CONTAINER`、`PAYLOAD_HASH_MISMATCH`、`SIGNATURE_MISMATCH`、`FIELD_TOO_LARGE` 和 `INVALID_VERIFIED_PROGRAM`。
 
 ## 本地开发
 
 ```sh
-npm ci
-npm run check
-npm pack --dry-run
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm run pack:check
 ```
 
-发布包本 README 已包含使用所需的安全边界和字段说明；完整 wire CDDL 由协议发布仓库维护。
+生产包根入口不导出测试私钥 signer。仓库测试与互操作使用明确标注的 `TestOnlyLocalNodeSigner`；生产环境应实现 typed `NodeSigner` 并接入 Web Crypto、Vault、HSM 或远程签名服务。

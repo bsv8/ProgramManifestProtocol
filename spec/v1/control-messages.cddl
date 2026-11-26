@@ -1,0 +1,66 @@
+; StreamSeed V1 point-to-point control protocol.
+; Carried on /streamseed/control/1.0.0 with uvarint(length) || exact CBOR.
+; Ordinary BitFS Kind 1–13 remain on /bitfs/wire/1.0.0.
+
+control-version = 1
+control-kind = 1 / 2 / 3
+control-signature = bstr .size (8..72) ; strict DER, low-S secp256k1
+compressed-public-key = bstr .size 33
+hash32 = bstr .size 32
+id32 = bstr .size 32
+node-id = uint
+uint64-ms = uint
+satoshis = uint
+
+program-quote-body = [
+   "streamseed/program-quote",
+   2, ; stream
+   program-seed-hash: hash32,
+   buyer-public-key: compressed-public-key,
+   seller-public-key: compressed-public-key,
+   demand-id: id32,
+   demand-digest: hash32,
+   expires-at-ms: uint64-ms,
+   full-block-price-satoshis: satoshis,
+   has-end: uint, ; 0 or 1
+   end-node-id: node-id,
+   end-node-seed-hash: hash32,
+]
+
+node-request-body = [
+   "streamseed/node-request",
+   program-seed-hash: hash32,
+   buyer-public-key: compressed-public-key,
+   seller-public-key: compressed-public-key,
+   demand-id: id32,
+   request-id: id32,
+   expires-at-ms: uint64-ms,
+   program-quote-digest: hash32,
+   node-id: node-id,
+   node-seed-hash: hash32,
+]
+
+control-error-code = tstr ; fixed enum in docs/protocol/control-messages.zh.md
+control-error-body = [
+   "streamseed/control-error",
+   buyer-public-key: compressed-public-key,
+   seller-public-key: compressed-public-key,
+   request-id: id32,
+   code: control-error-code,
+]
+
+control-body = program-quote-body / node-request-body / control-error-body
+control-message = [
+   control-version,
+   control-kind,
+   exact-control-body-cbor: bstr .cbor control-body,
+   signature: control-signature,
+]
+
+; Signature input is not a wire field:
+; deterministic-CBOR([
+;   "streamseed/control-signature", 1, control-kind,
+;   exact-control-body-cbor
+; ])
+; digest = SHA-256(signature input)
+; signature = secp256k1-ECDSA-strict-DER-low-S(digest)

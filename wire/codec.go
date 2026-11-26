@@ -34,8 +34,8 @@ func Parse(data []byte) (Artifact, error) {
 		if err != nil {
 			return Artifact{}, err
 		}
-		if decoded.Kind != kind {
-			return Artifact{}, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("typed decoder kind %d differs from route kind %d", decoded.Kind, kind))
+		if decoded.Kind() != kind {
+			return Artifact{}, protocol.NewError(protocol.ErrorUnsupportedKind, fmt.Errorf("typed decoder kind %d differs from route kind %d", decoded.Kind(), kind))
 		}
 		value = decoded
 	default:

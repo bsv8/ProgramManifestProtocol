@@ -29,14 +29,24 @@ const publicKey = sdk.newPublicKey(Uint8Array.from([
   0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25,
   0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a
 ]));
-const program = sdk.buildProgramObject({
+const channelPublisherKey = sdk.newChannelPublicKey(Uint8Array.from(
+  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".match(/../g),
+  (value) => Number.parseInt(value, 16)
+));
+const program = await sdk.buildProgramObject({
   name: "Browser bundle",
   publishedAtMs: 1n,
-  publisherPublicKey: publicKey,
+  nodePublisherKey: publicKey,
   description: "browser smoke test",
-  coverSeedHash: sdk.newDigest(new Uint8Array(32)),
-  releaseSalt: sdk.newReleaseSalt(Uint8Array.from({ length: 32 }, (_, index) => index + 1))
+  coverMediaType: "image/jpeg",
+  coverBytes: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9),
+  releaseSalt: sdk.newReleaseSalt(Uint8Array.from({ length: 32 }, (_, index) => index + 1)),
+  channelPublisherKey
 });
-assert.deepEqual(sdk.verifyProgramObject(program.streamId, program.bytes).streamId, program.streamId);
+const verified = await sdk.verifyProgramObject(program.streamId, program.bytes);
+assert.deepEqual(verified.streamId, program.streamId);
+const artifact = await sdk.parseArtifact(program.bytes);
+assert.equal(artifact.kind, 1);
+assert.deepEqual(artifact.raw, program.bytes);
 
 console.log("browser bundle check passed");

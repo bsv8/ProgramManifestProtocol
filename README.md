@@ -1,83 +1,100 @@
 # StreamSeed
 
-**Publisher-Authenticated Headerless Sequential Block Stream Protocol**
+**Publisher-Authenticated Headerless Sequential Media-Block Stream Protocol**
 
-StreamSeed 是 Go/TypeScript 双语言 SDK 与字节协议，用发布者签名的独立 Node 包裹连续产生的不透明
-payload。一个 DATA Node 在线上只有一个 payload 字节容器，但该容器可以聚合 1～N 个原始媒体包；聚合
-数量和包边界由打包者及上层媒体格式决定。`node_id` 标识 StreamSeed Node，不标识原始媒体包。消费者
-可以从任意已知 Node ID 进入；数据链没有头包依赖，也不解释 payload 内部格式。
+StreamSeed 将连续产生的媒体块组织成可独立获取和验证的节点文件。发布者通过 Channel 通知观众最新节点；观众按节目单的 Seed Hash 发现卖家，通过现有 BitFS 购买节目单和节点文件。直播、断线补齐和停播回放共用同一批文件。Go 与 TypeScript SDK 实现同一 `v1` 字节协议。
 
-ProgramInfo 确定性 CBOR 的 SHA-256 是 `stream_id`。ProgramInfo 与 MasterSeed seed 可以复用应用提供的
-`GetByHash(hash)` 获取路径；流 Node 单独按 `(stream_id, node_id)` 获取。
+## V1 核心
 
-仓库已包含 V1 Go/TypeScript 核心 SDK 初始实现（版本 `0.1.0`）。协议仍以 CDDL 为唯一 wire 真值。
+- ProgramInfo 是十项确定性 CBOR，内嵌封面字节、Ed25519 节点公钥和压缩 secp256k1 Channel 公钥。
+- 所有完整文件（ProgramInfo、DATA、END）使用官方 MasterSeed SDK 对完整字节计算 Seed Hash。
+- DATA 的媒体容器是 `[bstr, ...]`，每项为一个非空完整媒体块；`payloadSize`/`payloadHash` 绑定容器的 exact CBOR 字节。
+- NodeDocument 包含最多 64 条严格降序的紧邻前序引用；引用携带前序完整节点文件的 MasterSeed Seed Hash。
+- Node 签名覆盖 Kind 和 exact NodeDocument CBOR。END 的媒体摘要仍为 `SHA-256(empty)`，但 END 完整文件有自己的 MasterSeed Seed Hash。
+- 节点可独立验证；连续补齐、冲突检测和购买调度由宿主实现。
+
+Wire 唯一真值是 [`spec/v1/wire-messages.cddl`](spec/v1/wire-messages.cddl)，点对点控制消息见 [`spec/v1/control-messages.cddl`](spec/v1/control-messages.cddl)，中文字段说明见 [`docs/protocol/wire-messages.zh.md`](docs/protocol/wire-messages.zh.md) 与 [`docs/protocol/control-messages.zh.md`](docs/protocol/control-messages.zh.md)。
 
 ## 五分钟示例（Go）
 
 ```go
 signer, _ := node.NewLocalNodeSignerFromSeed(testOnlySeed)
 salt, _ := protocol.GenerateReleaseSalt()
+channelKeyBytes, _ := hex.DecodeString("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+channelKey, _ := protocol.NewChannelPublicKey(channelKeyBytes)
 programObject, _ := program.BuildProgramObject(program.ProgramInfo{
     Name: "我的节目", PublishedAtMS: 1,
-    PublisherPublicKey: signer.PublicKey(),
-    Description: "简介", CoverSeedHash: coverSeedHash, ReleaseSalt: salt,
+    NodePublisherKey: signer.PublicKey(), Description: "简介",
+    CoverMediaType: "image/jpeg", CoverBytes: coverBytes,
+    ReleaseSalt: salt, ChannelPublisherKey: channelKey,
 })
 
-builder, _ := node.NewNodeBuilder(programObject.StreamID, signer)
-node0, _ := builder.BuildNextData(ctx, payload)
-// node1 可以脱离 node0 独立验证；不要求先取得链首。
-node1, _ := builder.BuildNextData(ctx, nextPayload)
-verifiedProgram, _ := program.VerifyProgramObject(programObject.StreamID, programObject.Bytes())
-verifiedNode, _ := node.VerifyNode(node1.ObjectBytes(), programObject.StreamID, verifiedProgram)
-_ = verifiedNode.Payload()
+builder, _ := node.NewNodeBuilder(programObject.StreamID(), signer)
+node0, _ := builder.BuildNextData(context.Background(), [][]byte{[]byte("media block 0")})
+node1, _ := builder.BuildNextData(context.Background(), [][]byte{[]byte("media block 1"), []byte("media block 2")})
+verifiedProgram, _ := program.VerifyProgramObject(programObject.StreamID(), programObject.Bytes())
+verifiedNode, _ := node.VerifyNodeObject(node1.ObjectBytes(), node1.SeedHash(), node1.Document().NodeID, verifiedProgram)
+_ = verifiedNode.MediaBlocks()
+_ = node0.SeedHash()
 ```
 
-`testOnlySeed` 仅用于示例结构；生产代码应使用安全随机源或外部密钥托管，不能把测试私钥带入生产。
+`testOnlySeed` 仅用于示例结构；生产代码应使用安全随机源或外部密钥托管。
 
 ## 五分钟示例（TypeScript）
 
 ```ts
-import { NodeBuilder, buildProgramObject, verifyNode, verifyProgramObject } from "streamseed";
+import { NodeBuilder, buildProgramObject, newChannelPublicKey, newReleaseSalt, verifyNodeObject, verifyProgramObject } from "streamseed";
 import type { NodeSigner } from "streamseed";
-// 生产 signer 由应用接入 Web Crypto、Vault、HSM 或远程签名服务。
+
 declare const signer: NodeSigner;
-declare const coverSeedHash: Uint8Array;
+declare const coverBytes: Uint8Array;
 declare const releaseSalt: Uint8Array;
-declare const payload: Uint8Array;
-const program = buildProgramObject({
+declare const channelPublisherKey: Uint8Array;
+
+const program = await buildProgramObject({
   name: "我的节目", publishedAtMs: 1n,
-  publisherPublicKey: signer.publicKey(), description: "简介",
-  coverSeedHash, releaseSalt
+  nodePublisherKey: signer.publicKey(), description: "简介",
+  coverMediaType: "image/jpeg", coverBytes, releaseSalt: newReleaseSalt(releaseSalt),
+  channelPublisherKey: newChannelPublicKey(channelPublisherKey),
 });
 const builder = new NodeBuilder(program.streamId, signer);
-const node = await builder.buildNextData(payload);
-const verified = verifyProgramObject(program.streamId, program.bytes);
-const checked = verifyNode(node.objectBytes, program.streamId, verified);
+await builder.buildNextData([new TextEncoder().encode("media block 0")]);
+const node1 = await builder.buildNextData([
+  new TextEncoder().encode("media block 1"),
+  new TextEncoder().encode("media block 2"),
+]);
+const verifiedProgram = await verifyProgramObject(program.streamId, program.bytes);
+const verifiedNode = await verifyNodeObject(node1.objectBytes, node1.seedHash, node1.document.nodeId, verifiedProgram);
+console.log(verifiedNode.mediaBlocks);
 ```
 
-TypeScript 的 `nodeId`/`publishedAtMs` 必须是 `bigint`；二进制接口使用 `Uint8Array`，核心实现不依赖
-Node `Buffer`。
+TypeScript 的 `publishedAtMs`、`nodeId` 和 `payloadSize` 使用 `bigint`。官方 `masterseed@1.1.0` 的 `createSeed` 是异步接口，因此节目单构造/验证、节点解码/验证和 wire 路由也是异步。
 
-`VerifiedProgram`、`VerifiedNode` 和 `Artifact` 的字节字段通过只读 getter 返回副本；调用方不能用普通
-对象伪造 `VerifiedProgram`。Go 对应使用 `Bytes()`、`ObjectBytes()`、`Payload()` 等副本 getter。
-TypeScript 的 `Digest`、`StreamID`、`PublicKey`、`Signature`、`ReleaseSalt` 是 branded types，需通过
-构造/解析函数获得。
+## 构造状态与验证入口
+
+- `NodeBuilder` 默认写入最近 16 条引用，并维护最多 64 条已提交引用。
+- `State()` / `state()` 可持久化下一序号、近期引用、sealed、exhausted 和引用数量；重启使用 `RestoreNodeBuilder` / `NodeBuilder.restore` 恢复。
+- `VerifyNodeObject` / `verifyNodeObject` 接收完整字节、期望 Seed Hash、期望序号和已验证节目单。
+- 宿主已通过 BitFS 完整组装并验收 Seed Hash 时，可使用 `VerifyNodeObjectWithSeedHash` / `verifyNodeObjectWithSeedHash` 复用同一语义验证，避免重复计算 MasterSeed。
 
 ## 检查
 
-```text
+```sh
 go test ./...
 go vet ./...
-cd typescript && npm ci && npm run check
-./scripts/check.sh
+cd typescript
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm run pack:check
+cd ..
+node scripts/interop-check.mjs
 ```
 
-API 语义、复制规则和安全边界见 [API 文档](docs/api.md) 与 [安全说明](docs/security.md)。
+工程仓长期交叉入口：
 
-## V1 文档
+```sh
+cd ../BSV8_Engineering
+pnpm run parity:streamseed
+```
 
-- [需求与协议边界](docs/streamseed-v1-需求文档.md)
-- [Wire 格式唯一真值 CDDL](spec/v1/wire-messages.cddl)
-- [Wire 协议中文说明](docs/protocol/wire-messages.zh.md)
-- [协议文档入口](spec/streamseed-v1.md)
-- [Go/TypeScript SDK 实施工单](施工单/20260828/001-streamseed-v1-go-typescript-sdk施工单.md)
+API 语义见 [`docs/api.md`](docs/api.md)，安全边界见 [`docs/security.md`](docs/security.md)。
