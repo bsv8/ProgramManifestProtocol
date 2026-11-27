@@ -78,10 +78,6 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "build:test": "tsc -p tsconfig.test.json",
-    "test:runtime": "node --test dist-test/test/*.test.js",
-    "check:browser": "node scripts/browser-bundle.mjs",
-    "check": "pnpm run build && pnpm run build:test && pnpm run test:runtime && pnpm run check:browser",
     "pack:check": "pnpm pack --dry-run"
   },
   "engines": {
@@ -94,8 +90,6 @@
     "masterseed": "1.1.0"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
-    "esbuild": "0.28.2",
     "typescript": "^5.7.3"
   }
 }

@@ -1,8 +1,2 @@
-dist-test/
-test/
-coverage/
-dist/interop-runner.*
-dist/testing/
-dist/node/signer.*
 *.map
 tsconfig*.json

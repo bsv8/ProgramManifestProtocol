@@ -2,7 +2,7 @@
 
 ## 节目单协议
 
-[Aunel 和 Publish 的静态与直播节目单 v1 实施细则](docs/program-manifest-v1.zh.md)。
+[Aunel 和 Publish 的静态与直播节目单 v1 实施细则](../BSV8_Engineering/docs/ProgramManifestProtocol/program-manifest-v1.zh.md)。
 
 ## 节目单 SDK
 
@@ -94,12 +94,12 @@ StreamSeed 将连续产生的媒体块组织成可独立获取和验证的节点
 - Node 签名覆盖 Kind 和 exact NodeDocument CBOR。END 的媒体摘要仍为 `SHA-256(empty)`，但 END 完整文件有自己的 MasterSeed Seed Hash。
 - 节点可独立验证；连续补齐、冲突检测和购买调度由宿主实现。
 
-Wire 唯一真值是 [`spec/v1/wire-messages.cddl`](spec/v1/wire-messages.cddl)，点对点控制消息见 [`spec/v1/control-messages.cddl`](spec/v1/control-messages.cddl)，中文字段说明见 [`docs/protocol/wire-messages.zh.md`](docs/protocol/wire-messages.zh.md) 与 [`docs/protocol/control-messages.zh.md`](docs/protocol/control-messages.zh.md)。
+Wire 唯一真值是 [`spec/v1/wire-messages.cddl`](spec/v1/wire-messages.cddl)，点对点控制消息见 [`spec/v1/control-messages.cddl`](spec/v1/control-messages.cddl)，中文字段说明见 [wire-messages](../BSV8_Engineering/docs/ProgramManifestProtocol/protocol/wire-messages.zh.md) 与 [control-messages](../BSV8_Engineering/docs/ProgramManifestProtocol/protocol/control-messages.zh.md)。
 
 ## 五分钟示例（Go）
 
 ```go
-signer, _ := node.NewLocalNodeSignerFromSeed(testOnlySeed)
+signer, _ := node.GenerateLocalNodeSigner(nil)
 salt, _ := protocol.GenerateReleaseSalt()
 channelKeyBytes, _ := hex.DecodeString("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
 channelKey, _ := protocol.NewChannelPublicKey(channelKeyBytes)
@@ -119,7 +119,7 @@ _ = verifiedNode.MediaBlocks()
 _ = node0.SeedHash()
 ```
 
-`testOnlySeed` 仅用于示例结构；生产代码应使用安全随机源或外部密钥托管。
+示例每次运行生成临时内存密钥；生产代码应使用安全随机源或外部密钥托管。
 
 ## 五分钟示例（TypeScript）
 
@@ -161,22 +161,20 @@ TypeScript 的 `publishedAtMs`、`nodeId` 和 `payloadSize` 使用 `bigint`。�
 ## 检查
 
 ```sh
-go test ./...
+go build ./...
 go vet ./...
 cd typescript
 pnpm install --frozen-lockfile
-pnpm run check
+pnpm run build
 pnpm run pack:check
-cd ..
-node scripts/interop-check.mjs
 ```
 
 工程仓长期交叉入口：
 
 ```sh
 cd ../BSV8_Engineering
-pnpm run parity:streamseed
-pnpm run parity:program-manifest
+pnpm run parity:program-manifest-protocol:streamseed
+pnpm run parity:program-manifest-protocol:manifest
 ```
 
-API 语义见 [`docs/api.md`](docs/api.md)，安全边界见 [`docs/security.md`](docs/security.md)。
+API 语义见 [StreamSeed API](../BSV8_Engineering/docs/ProgramManifestProtocol/api.md)，安全边界见 [StreamSeed 安全边界](../BSV8_Engineering/docs/ProgramManifestProtocol/security.md)。

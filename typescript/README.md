@@ -111,8 +111,8 @@ const decoded = decodeProgramManifest(bytes);
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm run check
+pnpm run build
 pnpm run pack:check
 ```
 
-生产包根入口不导出测试私钥 signer。仓库测试与互操作使用明确标注的 `TestOnlyLocalNodeSigner`；生产环境应实现 typed `NodeSigner` 并接入 Web Crypto、Vault、HSM 或远程签名服务。
+生产包不提供本地私钥 signer。生产环境应实现 typed `NodeSigner` 并接入 Web Crypto、Vault、HSM 或远程签名服务；可运行 `examples/typescript-basic` 查看最小接入示例。
