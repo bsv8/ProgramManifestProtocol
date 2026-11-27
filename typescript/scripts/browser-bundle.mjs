@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 // 用 browser platform 打包生产入口，并执行生成的自包含 ESM；不依赖 Node 内置模块。
@@ -48,5 +49,34 @@ assert.deepEqual(verified.streamId, program.streamId);
 const artifact = await sdk.parseArtifact(program.bytes);
 assert.equal(artifact.kind, 1);
 assert.deepEqual(artifact.raw, program.bytes);
+
+const manifestEntry = import.meta.resolve("streamseed/manifest");
+assert.ok(manifestEntry.endsWith("/dist/manifest/index.js"), "streamseed/manifest export is not resolvable");
+const manifestResult = await build({
+  entryPoints: [fileURLToPath(manifestEntry)],
+  bundle: true,
+  platform: "browser",
+  format: "esm",
+  target: "es2022",
+  write: false,
+  metafile: true,
+  logLevel: "silent"
+});
+assert.equal(manifestResult.outputFiles.length, 1);
+assert.deepEqual(Object.keys(manifestResult.metafile.inputs).filter((path) => path.startsWith("node:")), []);
+const manifestURL = `data:text/javascript;base64,${Buffer.from(manifestResult.outputFiles[0].text).toString("base64")}`;
+const manifestSDK = await import(manifestURL);
+assert.equal(manifestSDK.normalizeLanguageTag("ZH-hans-cn"), "zh-Hans-CN");
+const manifestBytes = manifestSDK.encodeProgramManifest({
+  schema: "bsv8.program-manifest",
+  version: 1,
+  kind: "live",
+  title: "Browser manifest",
+  description: "",
+  cover: { mediaType: "image/png", data: Uint8Array.of(1) },
+  source: { transport: "streamseed", sessionId: "live_browser" },
+  tracks: { video: [{ id: "main", width: 1920, height: 1080 }], audio: [], subtitles: [] }
+});
+assert.equal(manifestSDK.decodeProgramManifest(manifestBytes).kind, "live");
 
 console.log("browser bundle check passed");

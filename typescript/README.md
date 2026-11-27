@@ -78,6 +78,35 @@ DATA 的 `mediaContainer` 是 exact `[bstr, ...]` CBOR，`mediaBlocks` 返回其
 
 错误应读取 `StreamSeedError.code`。常见代码包括 `SEED_HASH_MISMATCH`、`STREAM_ID_MISMATCH`、`NODE_ID_MISMATCH`、`INVALID_REFERENCE`、`INVALID_MEDIA_CONTAINER`、`PAYLOAD_HASH_MISMATCH`、`SIGNATURE_MISMATCH`、`FIELD_TOO_LARGE` 和 `INVALID_VERIFIED_PROGRAM`。
 
+## 发布节目单
+
+静态与直播节目单从独立子路径导入，不与旧 `ProgramInfo` 入口混淆：
+
+```ts
+import { encodeProgramManifest, decodeProgramManifest, normalizeLanguageTag } from "streamseed/manifest";
+import type { LiveProgramManifest } from "streamseed/manifest";
+
+declare const coverBytes: Uint8Array;
+const manifest: LiveProgramManifest = {
+  schema: "bsv8.program-manifest",
+  version: 1,
+  kind: "live",
+  title: "城市夜景直播",
+  description: "",
+  cover: { mediaType: "image/png", data: coverBytes },
+  source: { transport: "streamseed", sessionId: "live_city_walk_01" },
+  tracks: {
+    video: [{ id: "main", width: 1920, height: 1080 }],
+    audio: [{ id: "ja-main", language: "ja" }],
+    subtitles: [{ id: "zh-sub", language: normalizeLanguageTag("ZH-hans-cn") }]
+  }
+};
+const bytes = encodeProgramManifest(manifest);
+const decoded = decodeProgramManifest(bytes);
+```
+
+`encodeProgramManifest` 和 `decodeProgramManifest` 是同步 API，输入输出使用 `Uint8Array`，封面不设固定大小上限。解码错误使用 `ProgramManifestError.code` 和 `path`；`path` 是 RFC 6901 JSON Pointer。
+
 ## 本地开发
 
 ```sh

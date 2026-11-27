@@ -1,6 +1,6 @@
 {
   "name": "streamseed",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "StreamSeed V1 publisher-authenticated headerless sequential media-block stream SDK",
   "type": "module",
   "main": "./dist/index.js",
@@ -11,11 +11,30 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest/index.d.ts",
+      "import": "./dist/manifest/index.js",
+      "default": "./dist/manifest/index.js"
     }
   },
   "files": [
     "dist/index.js",
     "dist/index.d.ts",
+    "dist/manifest/index.js",
+    "dist/manifest/index.d.ts",
+    "dist/manifest/constants.js",
+    "dist/manifest/constants.d.ts",
+    "dist/manifest/errors.js",
+    "dist/manifest/errors.d.ts",
+    "dist/manifest/types.js",
+    "dist/manifest/types.d.ts",
+    "dist/manifest/language.js",
+    "dist/manifest/language.d.ts",
+    "dist/manifest/cbor.js",
+    "dist/manifest/cbor.d.ts",
+    "dist/manifest/codec.js",
+    "dist/manifest/codec.d.ts",
     "dist/internal/cbor-codec.js",
     "dist/internal/cbor-codec.d.ts",
     "dist/internal/ed25519.js",

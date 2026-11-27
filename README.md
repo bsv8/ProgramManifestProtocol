@@ -1,4 +1,85 @@
-# StreamSeed
+# ProgramManifestProtocol
+
+## 节目单协议
+
+[Aunel 和 Publish 的静态与直播节目单 v1 实施细则](docs/program-manifest-v1.zh.md)。
+
+## 节目单 SDK
+
+节目单使用确定性 CBOR，传输类型为 `application/cbor`。Go 入口是 `manifest.Encode` / `manifest.Decode`，TypeScript 从 `streamseed/manifest` 导入 `encodeProgramManifest` / `decodeProgramManifest`。封面直接使用原始字节，不设固定大小上限；宿主负责图像解码与展示。
+
+Go 静态节目单示例：
+
+```go
+import "github.com/bsv8/StreamSeed/manifest"
+
+value := manifest.ProgramManifest{
+    Schema: "bsv8.program-manifest", Version: 1, Kind: "vod",
+    Title: "城市夜景", Description: "",
+    Cover: manifest.Cover{MediaType: "image/png", Data: coverBytes},
+    Parts: []manifest.Part{{
+        ID: "main",
+        Video: []manifest.Video{{
+            ID: "1080p", Width: 1920, Height: 1080,
+            MediaType: "video/mp4", SeedHash: seedHash,
+        }},
+        Audio: []manifest.Audio{}, Subtitles: []manifest.Subtitle{},
+    }},
+}
+encoded, err := manifest.Encode(value)
+if err != nil {
+    // manifest.Error 提供 Code 和 JSON Pointer Path。
+    return err
+}
+decoded, err := manifest.Decode(encoded)
+if err != nil {
+    return err
+}
+_ = decoded
+```
+
+Go 的 nil 切片表示字段缺失，空切片表示明确声明的空数组；`audio` 和 `subtitles` 即使为空也必须提供。
+
+TypeScript 直播节目单示例：
+
+```ts
+import {
+  decodeProgramManifest,
+  encodeProgramManifest,
+  isProgramManifestError,
+  normalizeLanguageTag
+} from "streamseed/manifest";
+import type { LiveProgramManifest } from "streamseed/manifest";
+
+declare const coverBytes: Uint8Array;
+const value: LiveProgramManifest = {
+  schema: "bsv8.program-manifest",
+  version: 1,
+  kind: "live",
+  title: "城市夜景直播",
+  description: "",
+  cover: { mediaType: "image/png", data: coverBytes },
+  source: { transport: "streamseed", sessionId: "live_city_walk_01" },
+  tracks: {
+    video: [{ id: "main", width: 1920, height: 1080 }],
+    audio: [{ id: "ja-main", language: "ja" }],
+    subtitles: [{ id: "zh-sub", language: normalizeLanguageTag("ZH-hans-cn") }]
+  }
+};
+
+const encoded = encodeProgramManifest(value);
+try {
+  const decoded = decodeProgramManifest(encoded);
+  if (decoded.kind === "live") console.log(decoded.source.sessionId);
+} catch (error) {
+  if (isProgramManifestError(error)) console.error(error.code, error.path);
+  else throw error;
+}
+```
+
+TypeScript 在运行时验证未信任输入。解码失败时可用 `isProgramManifestError(error)` 读取稳定的 `code` 与 `path`。`normalizeLanguageTag` 只规范大小写，编码入口仍要求语言标签已经是规范写法。
+
+## StreamSeed 媒体传输
 
 **Publisher-Authenticated Headerless Sequential Media-Block Stream Protocol**
 
@@ -95,6 +176,7 @@ node scripts/interop-check.mjs
 ```sh
 cd ../BSV8_Engineering
 pnpm run parity:streamseed
+pnpm run parity:program-manifest
 ```
 
 API 语义见 [`docs/api.md`](docs/api.md)，安全边界见 [`docs/security.md`](docs/security.md)。
