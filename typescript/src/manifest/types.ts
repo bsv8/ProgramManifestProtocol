@@ -35,28 +35,7 @@ export interface VodPart {
 export interface LiveSource {
   transport: "streamseed";
   sessionId: string;
-}
-
-export interface LiveVideo {
-  id: string;
-  width: number;
-  height: number;
-}
-
-export interface LiveAudio {
-  id: string;
-  language: string;
-}
-
-export interface LiveSubtitle {
-  id: string;
-  language: string;
-}
-
-export interface LiveTracks {
-  video: LiveVideo[];
-  audio: LiveAudio[];
-  subtitles: LiveSubtitle[];
+  streamId: string;
 }
 
 interface ProgramManifestBase {
@@ -71,13 +50,11 @@ export interface VodProgramManifest extends ProgramManifestBase {
   kind: "vod";
   parts: VodPart[];
   source?: never;
-  tracks?: never;
 }
 
 export interface LiveProgramManifest extends ProgramManifestBase {
   kind: "live";
   source: LiveSource;
-  tracks: LiveTracks;
   parts?: never;
 }
 

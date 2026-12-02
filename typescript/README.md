@@ -83,7 +83,7 @@ DATA 的 `mediaContainer` 是 exact `[bstr, ...]` CBOR，`mediaBlocks` 返回其
 静态与直播节目单从独立子路径导入，不与旧 `ProgramInfo` 入口混淆：
 
 ```ts
-import { encodeProgramManifest, decodeProgramManifest, normalizeLanguageTag } from "streamseed/manifest";
+import { encodeProgramManifest, decodeProgramManifest } from "streamseed/manifest";
 import type { LiveProgramManifest } from "streamseed/manifest";
 
 declare const coverBytes: Uint8Array;
@@ -94,11 +94,10 @@ const manifest: LiveProgramManifest = {
   title: "城市夜景直播",
   description: "",
   cover: { mediaType: "image/png", data: coverBytes },
-  source: { transport: "streamseed", sessionId: "live_city_walk_01" },
-  tracks: {
-    video: [{ id: "main", width: 1920, height: 1080 }],
-    audio: [{ id: "ja-main", language: "ja" }],
-    subtitles: [{ id: "zh-sub", language: normalizeLanguageTag("ZH-hans-cn") }]
+  source: {
+    transport: "streamseed",
+    sessionId: "live_city_walk_01",
+    streamId: "1111111111111111111111111111111111111111111111111111111111111111"
   }
 };
 const bytes = encodeProgramManifest(manifest);

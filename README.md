@@ -46,8 +46,7 @@ TypeScript 直播节目单示例：
 import {
   decodeProgramManifest,
   encodeProgramManifest,
-  isProgramManifestError,
-  normalizeLanguageTag
+  isProgramManifestError
 } from "streamseed/manifest";
 import type { LiveProgramManifest } from "streamseed/manifest";
 
@@ -59,11 +58,10 @@ const value: LiveProgramManifest = {
   title: "城市夜景直播",
   description: "",
   cover: { mediaType: "image/png", data: coverBytes },
-  source: { transport: "streamseed", sessionId: "live_city_walk_01" },
-  tracks: {
-    video: [{ id: "main", width: 1920, height: 1080 }],
-    audio: [{ id: "ja-main", language: "ja" }],
-    subtitles: [{ id: "zh-sub", language: normalizeLanguageTag("ZH-hans-cn") }]
+  source: {
+    transport: "streamseed",
+    sessionId: "live_city_walk_01",
+    streamId: "1111111111111111111111111111111111111111111111111111111111111111"
   }
 };
 

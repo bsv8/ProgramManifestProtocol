@@ -13,11 +13,7 @@ import {
 import { normalizeLanguageTagValue } from "./language.js";
 import type {
   Cover,
-  LiveAudio,
   LiveSource,
-  LiveSubtitle,
-  LiveTracks,
-  LiveVideo,
   ProgramManifest,
   VodAudio,
   VodPart,
@@ -98,7 +94,6 @@ function validateManifestCBOR(root: CborValue): ProgramManifest {
   if (kind === "vod") allowed.add("parts");
   else {
     allowed.add("source");
-    allowed.add("tracks");
   }
   checkMapKeys(object, allowed, "");
 
@@ -116,8 +111,7 @@ function validateManifestCBOR(root: CborValue): ProgramManifest {
   return {
     ...base,
     kind: "live",
-    source: decodeLiveSource(requiredValue(object, "source", ""), "/source"),
-    tracks: decodeLiveTracks(requiredValue(object, "tracks", ""), "/tracks")
+    source: decodeLiveSource(requiredValue(object, "source", ""), "/source")
   };
 }
 
@@ -255,58 +249,14 @@ function decodeStaticFileTrack(object: Map<string, CborValue>, path: string, kin
 
 function decodeLiveSource(value: CborValue, path: string): LiveSource {
   const object = requireMap(value, path);
-  checkMapKeys(object, new Set(["transport", "sessionId"]), path);
+  checkMapKeys(object, new Set(["transport", "sessionId", "streamId"]), path);
   const transport = requiredText(object, "transport", path);
   if (transport !== "streamseed") throw schemaError(`${path}/transport`, "transport must be streamseed");
   const sessionId = requiredText(object, "sessionId", path);
   if (!sessionIDPattern.test(sessionId)) throw schemaError(`${path}/sessionId`, "invalid live session ID");
-  return { transport: "streamseed", sessionId };
-}
-
-function decodeLiveTracks(value: CborValue, path: string): LiveTracks {
-  const object = requireMap(value, path);
-  checkMapKeys(object, new Set(["video", "audio", "subtitles"]), path);
-  const video = decodeLiveVideos(requiredValue(object, "video", path), `${path}/video`);
-  const audio = decodeLiveAudio(requiredValue(object, "audio", path), `${path}/audio`);
-  const subtitles = decodeLiveSubtitles(requiredValue(object, "subtitles", path), `${path}/subtitles`);
-  const trackIDs = new Set<string>();
-  registerTrackIDs(trackIDs, video, `${path}/video`);
-  registerTrackIDs(trackIDs, audio, `${path}/audio`);
-  registerTrackIDs(trackIDs, subtitles, `${path}/subtitles`);
-  return { video, audio, subtitles };
-}
-
-function decodeLiveVideos(value: CborValue, path: string): LiveVideo[] {
-  const items = requireArray(value, path, 1, 16);
-  const resolutions = new Set<string>();
-  return items.map((item, index) => {
-    const itemPath = pointerChild(path, String(index));
-    const object = requireMap(item, itemPath);
-    checkMapKeys(object, new Set(["id", "width", "height"]), itemPath);
-    const id = requiredIdentifier(object, "id", itemPath);
-    const width = requiredInteger(object, "width", itemPath, 1, 16384);
-    const height = requiredInteger(object, "height", itemPath, 1, 16384);
-    const resolution = `${width}x${height}`;
-    if (resolutions.has(resolution)) throw schemaError(itemPath, "duplicate video resolution");
-    resolutions.add(resolution);
-    return { id, width, height };
-  });
-}
-
-function decodeLiveAudio(value: CborValue, path: string): LiveAudio[] {
-  return requireArray(value, path, 0, 32).map((item, index) => decodeLiveLanguageTrack(item, pointerChild(path, String(index))));
-}
-
-function decodeLiveSubtitles(value: CborValue, path: string): LiveSubtitle[] {
-  return requireArray(value, path, 0, 32).map((item, index) => decodeLiveLanguageTrack(item, pointerChild(path, String(index))));
-}
-
-function decodeLiveLanguageTrack(value: CborValue, path: string): LiveAudio | LiveSubtitle {
-  const object = requireMap(value, path);
-  checkMapKeys(object, new Set(["id", "language"]), path);
-  const id = requiredIdentifier(object, "id", path);
-  const language = requiredManifestLanguage(object, path);
-  return { id, language };
+  const streamId = requiredText(object, "streamId", path);
+  if (!seedHashPattern.test(streamId)) throw schemaError(`${path}/streamId`, "streamId must be 64 lowercase hexadecimal characters");
+  return { transport: "streamseed", sessionId, streamId };
 }
 
 function requiredIdentifier(object: Map<string, CborValue>, key: string, path: string): string {

@@ -41,7 +41,6 @@ func validateManifestCBOR(root *cborValue) (ProgramManifest, error) {
 		allowed["parts"] = true
 	} else {
 		allowed["source"] = true
-		allowed["tracks"] = true
 	}
 	if err := checkMapKeys(object, allowed, ""); err != nil {
 		return ProgramManifest{}, err
@@ -92,16 +91,7 @@ func validateManifestCBOR(root *cborValue) (ProgramManifest, error) {
 		if err != nil {
 			return ProgramManifest{}, err
 		}
-		tracksValue, err := requiredValue(object, "tracks", "")
-		if err != nil {
-			return ProgramManifest{}, err
-		}
-		tracks, err := decodeLiveTracks(tracksValue, "/tracks")
-		if err != nil {
-			return ProgramManifest{}, err
-		}
 		manifest.Source = &source
-		manifest.Tracks = &tracks
 	}
 	return manifest, nil
 }
@@ -434,7 +424,7 @@ func decodeLiveSource(value *cborValue, path string) (LiveSource, error) {
 	if err != nil {
 		return LiveSource{}, err
 	}
-	if err := checkMapKeys(object, map[string]bool{"transport": true, "sessionId": true}, path); err != nil {
+	if err := checkMapKeys(object, map[string]bool{"transport": true, "sessionId": true, "streamId": true}, path); err != nil {
 		return LiveSource{}, err
 	}
 	transport, err := requiredText(object, "transport", path)
@@ -451,152 +441,14 @@ func decodeLiveSource(value *cborValue, path string) (LiveSource, error) {
 	if !sessionIDPattern.MatchString(sessionID) {
 		return LiveSource{}, newError(ErrorInvalidSchema, path+"/sessionId", "invalid live session ID")
 	}
-	return LiveSource{Transport: transport, SessionID: sessionID}, nil
-}
-
-func decodeLiveTracks(value *cborValue, path string) (LiveTracks, error) {
-	object, err := requireMap(value, path)
+	streamID, err := requiredText(object, "streamId", path)
 	if err != nil {
-		return LiveTracks{}, err
+		return LiveSource{}, err
 	}
-	if err := checkMapKeys(object, map[string]bool{"video": true, "audio": true, "subtitles": true}, path); err != nil {
-		return LiveTracks{}, err
+	if !seedHashPattern.MatchString(streamID) {
+		return LiveSource{}, newError(ErrorInvalidSchema, path+"/streamId", "streamId must be 64 lowercase hexadecimal characters")
 	}
-	videoValue, err := requiredValue(object, "video", path)
-	if err != nil {
-		return LiveTracks{}, err
-	}
-	video, err := decodeLiveVideos(videoValue, path+"/video")
-	if err != nil {
-		return LiveTracks{}, err
-	}
-	audioValue, err := requiredValue(object, "audio", path)
-	if err != nil {
-		return LiveTracks{}, err
-	}
-	audio, err := decodeLiveAudio(audioValue, path+"/audio")
-	if err != nil {
-		return LiveTracks{}, err
-	}
-	subtitlesValue, err := requiredValue(object, "subtitles", path)
-	if err != nil {
-		return LiveTracks{}, err
-	}
-	subtitles, err := decodeLiveSubtitles(subtitlesValue, path+"/subtitles")
-	if err != nil {
-		return LiveTracks{}, err
-	}
-	trackIDs := make(map[string]bool, len(video)+len(audio)+len(subtitles))
-	for index, item := range video {
-		if err := registerTrackID(trackIDs, item.ID, path+"/video/"+strconv.Itoa(index)); err != nil {
-			return LiveTracks{}, err
-		}
-	}
-	for index, item := range audio {
-		if err := registerTrackID(trackIDs, item.ID, path+"/audio/"+strconv.Itoa(index)); err != nil {
-			return LiveTracks{}, err
-		}
-	}
-	for index, item := range subtitles {
-		if err := registerTrackID(trackIDs, item.ID, path+"/subtitles/"+strconv.Itoa(index)); err != nil {
-			return LiveTracks{}, err
-		}
-	}
-	return LiveTracks{Video: video, Audio: audio, Subtitles: subtitles}, nil
-}
-
-func decodeLiveVideos(value *cborValue, path string) ([]LiveVideo, error) {
-	items, err := requireArray(value, path, 1, 16)
-	if err != nil {
-		return nil, err
-	}
-	videos := make([]LiveVideo, 0, len(items))
-	resolutions := make(map[[2]int]bool, len(items))
-	for index, item := range items {
-		itemPath := path + "/" + strconv.Itoa(index)
-		object, err := requireMap(item, itemPath)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkMapKeys(object, map[string]bool{"id": true, "width": true, "height": true}, itemPath); err != nil {
-			return nil, err
-		}
-		id, err := requiredIdentifier(object, "id", itemPath)
-		if err != nil {
-			return nil, err
-		}
-		width, err := requiredInteger(object, "width", itemPath, 1, 16384)
-		if err != nil {
-			return nil, err
-		}
-		height, err := requiredInteger(object, "height", itemPath, 1, 16384)
-		if err != nil {
-			return nil, err
-		}
-		resolution := [2]int{width, height}
-		if resolutions[resolution] {
-			return nil, newError(ErrorInvalidSchema, itemPath, "duplicate video resolution")
-		}
-		resolutions[resolution] = true
-		videos = append(videos, LiveVideo{ID: id, Width: width, Height: height})
-	}
-	return videos, nil
-}
-
-func decodeLiveAudio(value *cborValue, path string) ([]LiveAudio, error) {
-	items, err := requireArray(value, path, 0, 32)
-	if err != nil {
-		return nil, err
-	}
-	audio := make([]LiveAudio, 0, len(items))
-	for index, item := range items {
-		track, err := decodeLiveLanguageTrack(item, path+"/"+strconv.Itoa(index))
-		if err != nil {
-			return nil, err
-		}
-		audio = append(audio, LiveAudio(track))
-	}
-	return audio, nil
-}
-
-func decodeLiveSubtitles(value *cborValue, path string) ([]LiveSubtitle, error) {
-	items, err := requireArray(value, path, 0, 32)
-	if err != nil {
-		return nil, err
-	}
-	subtitles := make([]LiveSubtitle, 0, len(items))
-	for index, item := range items {
-		track, err := decodeLiveLanguageTrack(item, path+"/"+strconv.Itoa(index))
-		if err != nil {
-			return nil, err
-		}
-		subtitles = append(subtitles, LiveSubtitle(track))
-	}
-	return subtitles, nil
-}
-
-type liveLanguageTrack struct {
-	ID       string
-	Language string
-}
-
-func decodeLiveLanguageTrack(value *cborValue, path string) (liveLanguageTrack, error) {
-	object, err := requireMap(value, path)
-	if err != nil {
-		return liveLanguageTrack{}, err
-	}
-	if err := checkMapKeys(object, map[string]bool{"id": true, "language": true}, path); err != nil {
-		return liveLanguageTrack{}, err
-	}
-	id, err := requiredIdentifier(object, "id", path)
-	if err != nil {
-		return liveLanguageTrack{}, err
-	}
-	language, err := requiredManifestLanguage(object, path)
-	if err != nil {
-		return liveLanguageTrack{}, err
-	}
-	return liveLanguageTrack{ID: id, Language: language}, nil
+	return LiveSource{Transport: transport, SessionID: sessionID, StreamID: streamID}, nil
 }
 
 func requiredIdentifier(object map[string]*cborValue, key, path string) (string, error) {
@@ -718,42 +570,8 @@ func programManifestCBOR(manifest ProgramManifest) *cborValue {
 		root.object.index["source"] = len(root.object.entries)
 		root.object.entries = append(root.object.entries, cborMapEntry{key: "source", keyBytes: canonicalCBOR(cborTextValue("source")), value: cborMapValue(map[string]*cborValue{
 			"transport": cborTextValue(manifest.Source.Transport), "sessionId": cborTextValue(manifest.Source.SessionID),
+			"streamId": cborTextValue(manifest.Source.StreamID),
 		})})
-	}
-	if manifest.Tracks != nil {
-		tracks := cborMapValue(map[string]*cborValue{})
-		if manifest.Tracks.Video != nil {
-			video := make([]*cborValue, 0, len(manifest.Tracks.Video))
-			for _, entry := range manifest.Tracks.Video {
-				video = append(video, cborMapValue(map[string]*cborValue{
-					"id": cborTextValue(entry.ID), "width": cborModelInteger(entry.Width), "height": cborModelInteger(entry.Height),
-				}))
-			}
-			tracks.object.index["video"] = len(tracks.object.entries)
-			tracks.object.entries = append(tracks.object.entries, cborMapEntry{key: "video", keyBytes: canonicalCBOR(cborTextValue("video")), value: &cborValue{kind: cborArray, array: video}})
-		}
-		if manifest.Tracks.Audio != nil {
-			audio := make([]*cborValue, 0, len(manifest.Tracks.Audio))
-			for _, entry := range manifest.Tracks.Audio {
-				audio = append(audio, cborMapValue(map[string]*cborValue{
-					"id": cborTextValue(entry.ID), "language": cborTextValue(entry.Language),
-				}))
-			}
-			tracks.object.index["audio"] = len(tracks.object.entries)
-			tracks.object.entries = append(tracks.object.entries, cborMapEntry{key: "audio", keyBytes: canonicalCBOR(cborTextValue("audio")), value: &cborValue{kind: cborArray, array: audio}})
-		}
-		if manifest.Tracks.Subtitles != nil {
-			subtitles := make([]*cborValue, 0, len(manifest.Tracks.Subtitles))
-			for _, entry := range manifest.Tracks.Subtitles {
-				subtitles = append(subtitles, cborMapValue(map[string]*cborValue{
-					"id": cborTextValue(entry.ID), "language": cborTextValue(entry.Language),
-				}))
-			}
-			tracks.object.index["subtitles"] = len(tracks.object.entries)
-			tracks.object.entries = append(tracks.object.entries, cborMapEntry{key: "subtitles", keyBytes: canonicalCBOR(cborTextValue("subtitles")), value: &cborValue{kind: cborArray, array: subtitles}})
-		}
-		root.object.index["tracks"] = len(root.object.entries)
-		root.object.entries = append(root.object.entries, cborMapEntry{key: "tracks", keyBytes: canonicalCBOR(cborTextValue("tracks")), value: tracks})
 	}
 	return root
 }

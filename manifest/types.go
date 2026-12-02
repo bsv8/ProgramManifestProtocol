@@ -1,6 +1,6 @@
 package manifest
 
-// ProgramManifest 是静态或直播节目单。Kind 决定使用 Parts 还是 Source/Tracks。
+// ProgramManifest 是静态或直播节目单。Kind 决定使用 Parts 还是 Source。
 // 编码时 nil 切片表示字段缺失；空切片表示已声明的空数组。
 type ProgramManifest struct {
 	Schema      string      `json:"schema"`
@@ -11,7 +11,6 @@ type ProgramManifest struct {
 	Cover       Cover       `json:"cover"`
 	Parts       []Part      `json:"parts,omitempty"`
 	Source      *LiveSource `json:"source,omitempty"`
-	Tracks      *LiveTracks `json:"tracks,omitempty"`
 }
 
 // Cover 是内嵌封面。Data 保存图片文件原始字节。
@@ -53,34 +52,10 @@ type Subtitle struct {
 	SeedHash  string `json:"seedHash"`
 }
 
-// LiveSource 标识直播会话使用的媒体传输。
+// LiveSource 标识直播会话使用的单媒体源。StreamID 是完整 StreamSeed
+// ProgramInfo 的 MasterSeed Seed Hash，64 位小写十六进制。
 type LiveSource struct {
 	Transport string `json:"transport"`
 	SessionID string `json:"sessionId"`
-}
-
-// LiveTracks 是整场直播共享的轨道集合。
-type LiveTracks struct {
-	Video     []LiveVideo    `json:"video"`
-	Audio     []LiveAudio    `json:"audio"`
-	Subtitles []LiveSubtitle `json:"subtitles"`
-}
-
-// LiveVideo 是直播视频轨；宿主通过 sessionId 和 id 解析媒体。
-type LiveVideo struct {
-	ID     string `json:"id"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-}
-
-// LiveAudio 是直播音轨。
-type LiveAudio struct {
-	ID       string `json:"id"`
-	Language string `json:"language"`
-}
-
-// LiveSubtitle 是直播字幕轨。
-type LiveSubtitle struct {
-	ID       string `json:"id"`
-	Language string `json:"language"`
+	StreamID  string `json:"streamId"`
 }
