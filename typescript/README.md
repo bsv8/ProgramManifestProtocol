@@ -104,7 +104,7 @@ const bytes = encodeProgramManifest(manifest);
 const decoded = decodeProgramManifest(bytes);
 ```
 
-`encodeProgramManifest` 和 `decodeProgramManifest` 是同步 API，输入输出使用 `Uint8Array`，封面不设固定大小上限。解码错误使用 `ProgramManifestError.code` 和 `path`；`path` 是 RFC 6901 JSON Pointer。
+`encodeProgramManifest` 和 `decodeProgramManifest` 是同步 API，输入输出使用 `Uint8Array`，不设固定大小上限。点播（`kind: "vod"`）三选一引用视频（`video` 单文件、`episodes` 多集、`seasons` 多季），封面与截图使用 `{ mediaType, seedHash }` 引用，`screenshots` 与 `seeds` 必填，`seeds` 按 Seed Hash 升序携带每个被引用文件的原始 Seed；直播封面内嵌原始字节。解码错误使用 `ProgramManifestError.code` 和 `path`；`path` 是 RFC 6901 JSON Pointer。
 
 ## 本地开发
 

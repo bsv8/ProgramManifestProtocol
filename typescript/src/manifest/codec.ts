@@ -10,19 +10,18 @@ import {
   pointerChild,
   type CborValue
 } from "./cbor.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { normalizeLanguageTagValue } from "./language.js";
 import type {
-  Cover,
+  EmbeddedCover,
   LiveSource,
   ProgramManifest,
-  VodAudio,
-  VodPart,
-  VodSubtitle,
-  VodVideo
+  SeedCover,
+  VodProgramManifest,
+  VodScreenshot
 } from "./types.js";
 
 const encoder = new TextEncoder();
-const identifierPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const seedHashPattern = /^[0-9a-f]{64}$/;
 const sessionIDPattern = /^live_[A-Za-z0-9_-]{1,96}$/;
 
@@ -91,8 +90,14 @@ function validateManifestCBOR(root: CborValue): ProgramManifest {
   const kind = requiredText(object, "kind", "");
   if (kind !== "vod" && kind !== "live") throw schemaError("/kind", "kind must be vod or live");
   const allowed = new Set(["schema", "version", "kind", "title", "description", "cover"]);
-  if (kind === "vod") allowed.add("parts");
-  else {
+  if (kind === "vod") {
+    allowed.add("videoSpec");
+    allowed.add("screenshots");
+    allowed.add("seeds");
+    allowed.add("video");
+    allowed.add("episodes");
+    allowed.add("seasons");
+  } else {
     allowed.add("source");
   }
   checkMapKeys(object, allowed, "");
@@ -103,14 +108,36 @@ function validateManifestCBOR(root: CborValue): ProgramManifest {
   }
   const description = requiredText(object, "description", "");
   if (encoder.encode(description).length > 65535) throw schemaError("/description", "description exceeds 65535 UTF-8 bytes");
-  const cover = decodeCover(requiredValue(object, "cover", ""), "/cover");
-  const base = { schema: MANIFEST_SCHEMA, version: 1 as const, title, description, cover };
+  const base = { schema: MANIFEST_SCHEMA, version: 1 as const, title, description };
   if (kind === "vod") {
-    return { ...base, kind: "vod", parts: decodeParts(requiredValue(object, "parts", ""), "/parts") };
+    const cover = decodeCoverRef(requiredValue(object, "cover", ""), "/cover");
+    const videoSpec = requiredText(object, "videoSpec", "");
+    const form = decodeVodForm(object);
+    const screenshots = decodeScreenshots(requiredValue(object, "screenshots", ""), "/screenshots");
+    const { seeds, index } = decodeSeeds(
+      requiredValue(object, "seeds", ""),
+      "/seeds",
+      vodReferences(cover, screenshots, form.refs)
+    );
+    const manifest = {
+      ...base, kind: "vod" as const, videoSpec, cover, screenshots, seeds, ...form.fields,
+    } as unknown as VodProgramManifest;
+    // getSeed 为解码快照的不可枚举方法：不参与编码、JSON 与对象展开，
+    // 查询返回独立副本，改写返回值或公开 seeds 数组不影响索引。
+    Object.defineProperty(manifest, "getSeed", {
+      enumerable: false,
+      value: (seedHash: string): Uint8Array | undefined => {
+        const hit = index.get(seedHash);
+        return hit === undefined ? undefined : Uint8Array.from(hit);
+      },
+    });
+    return manifest;
   }
+  const cover = decodeCover(requiredValue(object, "cover", ""), "/cover");
   return {
     ...base,
     kind: "live",
+    cover,
     source: decodeLiveSource(requiredValue(object, "source", ""), "/source")
   };
 }
@@ -158,7 +185,7 @@ function checkMapKeys(object: Map<string, CborValue>, allowed: Set<string>, path
   if (unknown.length > 0) throw schemaError(pointerChild(path, unknown[0]!), "unknown field");
 }
 
-function decodeCover(value: CborValue, path: string): Cover {
+function decodeCover(value: CborValue, path: string): EmbeddedCover {
   const object = requireMap(value, path);
   checkMapKeys(object, new Set(["mediaType", "data"]), path);
   const mediaType = requiredText(object, "mediaType", path);
@@ -171,80 +198,123 @@ function decodeCover(value: CborValue, path: string): Cover {
   return { mediaType, data: Uint8Array.from(data.value) };
 }
 
-function decodeParts(value: CborValue, path: string): VodPart[] {
-  const items = requireArray(value, path, 1, 64);
-  const partIDs = new Set<string>();
-  return items.map((item, index) => {
-    const itemPath = pointerChild(path, String(index));
-    const part = decodePart(item, itemPath);
-    if (partIDs.has(part.id)) throw schemaError(`${itemPath}/id`, "duplicate part ID");
-    partIDs.add(part.id);
-    return part;
-  });
-}
-
-function decodePart(value: CborValue, path: string): VodPart {
+function decodeCoverRef(value: CborValue, path: string): SeedCover {
   const object = requireMap(value, path);
-  checkMapKeys(object, new Set(["id", "video", "audio", "subtitles"]), path);
-  const id = requiredIdentifier(object, "id", path);
-  const video = decodeStaticVideos(requiredValue(object, "video", path), `${path}/video`);
-  const audio = decodeStaticAudio(requiredValue(object, "audio", path), `${path}/audio`);
-  const subtitles = decodeStaticSubtitles(requiredValue(object, "subtitles", path), `${path}/subtitles`);
-  const trackIDs = new Set<string>();
-  registerTrackIDs(trackIDs, video, `${path}/video`);
-  registerTrackIDs(trackIDs, audio, `${path}/audio`);
-  registerTrackIDs(trackIDs, subtitles, `${path}/subtitles`);
-  return { id, video, audio, subtitles };
-}
-
-function decodeStaticVideos(value: CborValue, path: string): VodVideo[] {
-  const items = requireArray(value, path, 1, 16);
-  const resolutions = new Set<string>();
-  return items.map((item, index) => {
-    const itemPath = pointerChild(path, String(index));
-    const object = requireMap(item, itemPath);
-    checkMapKeys(object, new Set(["id", "width", "height", "mediaType", "seedHash"]), itemPath);
-    const id = requiredIdentifier(object, "id", itemPath);
-    const width = requiredInteger(object, "width", itemPath, 1, 16384);
-    const height = requiredInteger(object, "height", itemPath, 1, 16384);
-    const resolution = `${width}x${height}`;
-    if (resolutions.has(resolution)) throw schemaError(itemPath, "duplicate video resolution");
-    resolutions.add(resolution);
-    const mediaType = requiredText(object, "mediaType", itemPath);
-    if (mediaType !== "video/mp4" && mediaType !== "video/webm") throw schemaError(`${itemPath}/mediaType`, "unsupported video media type");
-    const seedHash = requiredSeedHash(object, itemPath);
-    return { id, width, height, mediaType, seedHash };
-  });
-}
-
-function decodeStaticAudio(value: CborValue, path: string): VodAudio[] {
-  return requireArray(value, path, 0, 32).map((item, index) => {
-    const itemPath = pointerChild(path, String(index));
-    const object = requireMap(item, itemPath);
-    checkMapKeys(object, new Set(["id", "language", "mediaType", "seedHash"]), itemPath);
-    return decodeStaticFileTrack(object, itemPath, "audio") as VodAudio;
-  });
-}
-
-function decodeStaticSubtitles(value: CborValue, path: string): VodSubtitle[] {
-  return requireArray(value, path, 0, 32).map((item, index) => {
-    const itemPath = pointerChild(path, String(index));
-    const object = requireMap(item, itemPath);
-    checkMapKeys(object, new Set(["id", "language", "mediaType", "seedHash"]), itemPath);
-    return decodeStaticFileTrack(object, itemPath, "subtitle") as VodSubtitle;
-  });
-}
-
-function decodeStaticFileTrack(object: Map<string, CborValue>, path: string, kind: "audio" | "subtitle"): VodAudio | VodSubtitle {
-  const id = requiredIdentifier(object, "id", path);
-  const language = requiredManifestLanguage(object, path);
+  checkMapKeys(object, new Set(["mediaType", "seedHash"]), path);
   const mediaType = requiredText(object, "mediaType", path);
-  const valid = kind === "audio"
-    ? mediaType === "audio/mp4" || mediaType === "audio/webm" || mediaType === "audio/mpeg"
-    : mediaType === "text/vtt";
-  if (!valid) throw schemaError(`${path}/mediaType`, `unsupported ${kind} media type`);
+  if (mediaType !== "image/jpeg" && mediaType !== "image/png" && mediaType !== "image/webp") {
+    throw schemaError(`${path}/mediaType`, "unsupported cover media type");
+  }
   const seedHash = requiredSeedHash(object, path);
-  return { id, language, mediaType, seedHash } as VodAudio | VodSubtitle;
+  return { mediaType, seedHash };
+}
+
+function decodeScreenshots(value: CborValue, path: string): VodScreenshot[] {
+  if (value.kind !== "array") throw schemaError(path, "value must be an array");
+  return value.value.map((item, index) => {
+    const itemPath = pointerChild(path, String(index));
+    const object = requireMap(item, itemPath);
+    checkMapKeys(object, new Set(["mediaType", "seedHash"]), itemPath);
+    const mediaType = requiredText(object, "mediaType", itemPath);
+    if (mediaType !== "image/jpeg" && mediaType !== "image/png" && mediaType !== "image/webp") {
+      throw schemaError(`${itemPath}/mediaType`, "unsupported screenshot media type");
+    }
+    const seedHash = requiredSeedHash(object, itemPath);
+    return { mediaType, seedHash };
+  });
+}
+
+interface SeedReference {
+  hash: string;
+  path: string;
+}
+
+function seedHashText(value: CborValue, path: string): string {
+  const text = requireText(value, path);
+  if (!seedHashPattern.test(text)) throw schemaError(path, "seedHash must be 64 lowercase hexadecimal characters");
+  return text;
+}
+
+// 三选一：video / episodes / seasons 必须且只能出现一个。
+// 缺选或多选指向根；基数错误指向对应数组；单项错误指向实际位置。
+function decodeVodForm(object: Map<string, CborValue>): {
+  fields: { video: string } | { episodes: string[] } | { seasons: string[][] };
+  refs: SeedReference[];
+} {
+  const present = ["video", "episodes", "seasons"].filter((key) => object.has(key));
+  if (present.length !== 1) {
+    throw schemaError("", "exactly one of video, episodes, seasons is required");
+  }
+  if (present[0] === "video") {
+    const hash = seedHashText(object.get("video")!, "/video");
+    return { fields: { video: hash }, refs: [{ hash, path: "/video" }] };
+  }
+  if (present[0] === "episodes") {
+    const value = object.get("episodes")!;
+    if (value.kind !== "array") throw schemaError("/episodes", "value must be an array");
+    if (value.value.length < 2) throw schemaError("/episodes", "episodes must contain at least two episodes");
+    const episodes = value.value.map((item, index) => seedHashText(item, pointerChild("/episodes", String(index))));
+    return { fields: { episodes }, refs: episodes.map((hash, index) => ({ hash, path: pointerChild("/episodes", String(index)) })) };
+  }
+  const value = object.get("seasons")!;
+  if (value.kind !== "array") throw schemaError("/seasons", "value must be an array");
+  if (value.value.length < 2) throw schemaError("/seasons", "seasons must contain at least two seasons");
+  const seasons: string[][] = [];
+  const refs: SeedReference[] = [];
+  value.value.forEach((seasonValue, seasonIndex) => {
+    const seasonPath = pointerChild("/seasons", String(seasonIndex));
+    if (seasonValue.kind !== "array") throw schemaError(seasonPath, "value must be an array");
+    if (seasonValue.value.length < 1) throw schemaError(seasonPath, "season must contain at least one episode");
+    const season = seasonValue.value.map((item, episodeIndex) => {
+      const hash = seedHashText(item, pointerChild(seasonPath, String(episodeIndex)));
+      refs.push({ hash, path: pointerChild(seasonPath, String(episodeIndex)) });
+      return hash;
+    });
+    seasons.push(season);
+  });
+  return { fields: { seasons }, refs };
+}
+
+function vodReferences(cover: SeedCover, screenshots: VodScreenshot[], videoRefs: SeedReference[]): SeedReference[] {
+  const refs: SeedReference[] = [{ hash: cover.seedHash, path: "/cover/seedHash" }];
+  screenshots.forEach((screenshot, index) => {
+    refs.push({ hash: screenshot.seedHash, path: pointerChild("/screenshots", String(index)) + "/seedHash" });
+  });
+  return [...refs, ...videoRefs];
+}
+
+// 每项种子是原始 Seed（长度为 32 的倍数），SHA-256 必须等于被引用文件的
+// Seed Hash；种子按该哈希严格升序，且与全部引用一一对应。
+// 返回的索引持有独立副本，供解码快照的 getSeed 查询。
+function decodeSeeds(value: CborValue, path: string, refs: SeedReference[]): { seeds: Uint8Array[]; index: Map<string, Uint8Array> } {
+  if (value.kind !== "array") throw schemaError(path, "value must be an array");
+  const referenced = new Set(refs.map((ref) => ref.hash));
+  const index = new Map<string, Uint8Array>();
+  const seeds: Uint8Array[] = [];
+  let previous = "";
+  value.value.forEach((item, indexPosition) => {
+    const itemPath = pointerChild(path, String(indexPosition));
+    if (item.kind !== "bytes") throw schemaError(itemPath, "seed must be a byte string");
+    if (item.value.length % 32 !== 0) throw schemaError(itemPath, "seed length must be a multiple of 32");
+    const hash = toHex(sha256(item.value));
+    if (indexPosition > 0 && hash <= previous) {
+      throw schemaError(itemPath, "seeds must be in strictly ascending seed hash order");
+    }
+    previous = hash;
+    if (!referenced.has(hash)) throw schemaError(itemPath, "seed is not referenced");
+    index.set(hash, Uint8Array.from(item.value));
+    seeds.push(Uint8Array.from(item.value));
+  });
+  for (const ref of refs) {
+    if (!index.has(ref.hash)) throw schemaError(ref.path, "referenced seed hash has no seed");
+  }
+  return { seeds, index };
+}
+
+function toHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return hex;
 }
 
 function decodeLiveSource(value: CborValue, path: string): LiveSource {
@@ -257,12 +327,6 @@ function decodeLiveSource(value: CborValue, path: string): LiveSource {
   const streamId = requiredText(object, "streamId", path);
   if (!seedHashPattern.test(streamId)) throw schemaError(`${path}/streamId`, "streamId must be 64 lowercase hexadecimal characters");
   return { transport: "streamseed", sessionId, streamId };
-}
-
-function requiredIdentifier(object: Map<string, CborValue>, key: string, path: string): string {
-  const id = requiredText(object, key, path);
-  if (!identifierPattern.test(id)) throw schemaError(pointerChild(path, key), "invalid identifier");
-  return id;
 }
 
 function requiredManifestLanguage(object: Map<string, CborValue>, path: string): string {
@@ -278,13 +342,6 @@ function requiredSeedHash(object: Map<string, CborValue>, path: string): string 
   const seedHash = requiredText(object, "seedHash", path);
   if (!seedHashPattern.test(seedHash)) throw schemaError(`${path}/seedHash`, "seedHash must be 64 lowercase hexadecimal characters");
   return seedHash;
-}
-
-function registerTrackIDs(ids: Set<string>, tracks: Array<{ id: string }>, path: string): void {
-  tracks.forEach((track, index) => {
-    if (ids.has(track.id)) throw schemaError(`${pointerChild(path, String(index))}/id`, "duplicate track ID");
-    ids.add(track.id);
-  });
 }
 
 function isAllWhitespace(value: string): boolean {

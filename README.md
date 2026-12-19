@@ -6,25 +6,23 @@
 
 ## 节目单 SDK
 
-节目单使用确定性 CBOR，传输类型为 `application/cbor`。Go 入口是 `manifest.Encode` / `manifest.Decode`，TypeScript 从 `streamseed/manifest` 导入 `encodeProgramManifest` / `decodeProgramManifest`。封面直接使用原始字节，不设固定大小上限；宿主负责图像解码与展示。
+节目单使用确定性 CBOR，传输类型为 `application/cbor`。Go 入口是 `manifest.Encode` / `manifest.Decode`，TypeScript 从 `streamseed/manifest` 导入 `encodeProgramManifest` / `decodeProgramManifest`。点播三选一引用视频（`video` 单文件、`episodes` 多集、`seasons` 多季），封面、截图与视频按 Seed Hash 引用，原始 Seed 随单放在 `seeds`（按 Seed Hash 升序），解码后用 `GetSeed` / `getSeed` 按哈希查询；直播封面直接使用原始字节，不设固定大小上限；宿主负责图像解码与展示。
 
 Go 静态节目单示例：
 
 ```go
 import "github.com/bsv8/StreamSeed/manifest"
 
+spec := "720p / 国语"
+video := seedHash
 value := manifest.ProgramManifest{
     Schema: "bsv8.program-manifest", Version: 1, Kind: "vod",
-    Title: "城市夜景", Description: "",
-    Cover: manifest.Cover{MediaType: "image/png", Data: coverBytes},
-    Parts: []manifest.Part{{
-        ID: "main",
-        Video: []manifest.Video{{
-            ID: "1080p", Width: 1920, Height: 1080,
-            MediaType: "video/mp4", SeedHash: seedHash,
-        }},
-        Audio: []manifest.Audio{}, Subtitles: []manifest.Subtitle{},
-    }},
+    Title: "城市夜景", Description: "", VideoSpec: &spec,
+    Cover: manifest.Cover{MediaType: "image/png", SeedHash: coverSeedHash},
+    Screenshots: []manifest.Screenshot{},
+    Video: &video,
+    // Seeds 按 Seed Hash 升序携带每个被引用文件的原始 Seed。
+    Seeds: [][]byte{coverSeed, videoSeed},
 }
 encoded, err := manifest.Encode(value)
 if err != nil {
@@ -38,7 +36,7 @@ if err != nil {
 _ = decoded
 ```
 
-Go 的 nil 切片表示字段缺失，空切片表示明确声明的空数组；`audio` 和 `subtitles` 即使为空也必须提供。
+Go 的 nil 切片/指针表示字段缺失，空切片/非空指针表示明确声明的空值；`screenshots` 与 `seeds` 即使为空也必须提供。解码后的点播单可用 `decoded.GetSeed(hash)` 按正文引用取回原始 Seed 副本。
 
 TypeScript 直播节目单示例：
 

@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"strconv"
 	"unicode/utf8"
@@ -38,7 +40,12 @@ func validateManifestCBOR(root *cborValue) (ProgramManifest, error) {
 		"description": true, "cover": true,
 	}
 	if kind == "vod" {
-		allowed["parts"] = true
+		allowed["videoSpec"] = true
+		allowed["screenshots"] = true
+		allowed["seeds"] = true
+		allowed["video"] = true
+		allowed["episodes"] = true
+		allowed["seasons"] = true
 	} else {
 		allowed["source"] = true
 	}
@@ -64,7 +71,12 @@ func validateManifestCBOR(root *cborValue) (ProgramManifest, error) {
 	if err != nil {
 		return ProgramManifest{}, err
 	}
-	cover, err := decodeCover(coverValue, "/cover")
+	var cover Cover
+	if kind == "vod" {
+		cover, err = decodeCoverRef(coverValue, "/cover")
+	} else {
+		cover, err = decodeCover(coverValue, "/cover")
+	}
 	if err != nil {
 		return ProgramManifest{}, err
 	}
@@ -73,15 +85,39 @@ func validateManifestCBOR(root *cborValue) (ProgramManifest, error) {
 		Description: description, Cover: cover,
 	}
 	if kind == "vod" {
-		partsValue, err := requiredValue(object, "parts", "")
+		videoSpec, err := requiredText(object, "videoSpec", "")
 		if err != nil {
 			return ProgramManifest{}, err
 		}
-		parts, err := decodeParts(partsValue, "/parts")
+		manifest.VideoSpec = &videoSpec
+		form, err := decodeVodForm(object)
 		if err != nil {
 			return ProgramManifest{}, err
 		}
-		manifest.Parts = parts
+		if form.video != "" {
+			manifest.Video = &form.video
+		}
+		manifest.Episodes = form.episodes
+		manifest.Seasons = form.seasons
+		screenshotsValue, err := requiredValue(object, "screenshots", "")
+		if err != nil {
+			return ProgramManifest{}, err
+		}
+		screenshots, err := decodeScreenshots(screenshotsValue, "/screenshots")
+		if err != nil {
+			return ProgramManifest{}, err
+		}
+		manifest.Screenshots = screenshots
+		seedsValue, err := requiredValue(object, "seeds", "")
+		if err != nil {
+			return ProgramManifest{}, err
+		}
+		seeds, index, err := decodeSeeds(seedsValue, "/seeds", vodReferences(cover, screenshots, form.refs))
+		if err != nil {
+			return ProgramManifest{}, err
+		}
+		manifest.Seeds = seeds
+		manifest.seedIndex = index
 	} else {
 		sourceValue, err := requiredValue(object, "source", "")
 		if err != nil {
@@ -211,212 +247,203 @@ func decodeCover(value *cborValue, path string) (Cover, error) {
 	return Cover{MediaType: mediaType, Data: append([]byte(nil), dataValue.bytes...)}, nil
 }
 
-func decodeParts(value *cborValue, path string) ([]Part, error) {
-	items, err := requireArray(value, path, 1, 64)
-	if err != nil {
-		return nil, err
-	}
-	parts := make([]Part, 0, len(items))
-	partIDs := make(map[string]bool, len(items))
-	for index, item := range items {
-		itemPath := path + "/" + strconv.Itoa(index)
-		part, err := decodePart(item, itemPath)
-		if err != nil {
-			return nil, err
-		}
-		if partIDs[part.ID] {
-			return nil, newError(ErrorInvalidSchema, itemPath+"/id", "duplicate part ID")
-		}
-		partIDs[part.ID] = true
-		parts = append(parts, part)
-	}
-	return parts, nil
-}
-
-func decodePart(value *cborValue, path string) (Part, error) {
+func decodeCoverRef(value *cborValue, path string) (Cover, error) {
 	object, err := requireMap(value, path)
 	if err != nil {
-		return Part{}, err
+		return Cover{}, err
 	}
-	if err := checkMapKeys(object, map[string]bool{"id": true, "video": true, "audio": true, "subtitles": true}, path); err != nil {
-		return Part{}, err
+	if err := checkMapKeys(object, map[string]bool{"mediaType": true, "seedHash": true}, path); err != nil {
+		return Cover{}, err
 	}
-	id, err := requiredIdentifier(object, "id", path)
+	mediaType, err := requiredText(object, "mediaType", path)
 	if err != nil {
-		return Part{}, err
+		return Cover{}, err
 	}
-	videoValue, err := requiredValue(object, "video", path)
+	if mediaType != "image/jpeg" && mediaType != "image/png" && mediaType != "image/webp" {
+		return Cover{}, newError(ErrorInvalidSchema, path+"/mediaType", "unsupported cover media type")
+	}
+	seedHash, err := requiredSeedHash(object, path)
 	if err != nil {
-		return Part{}, err
+		return Cover{}, err
 	}
-	video, err := decodeStaticVideos(videoValue, path+"/video")
-	if err != nil {
-		return Part{}, err
-	}
-	audioValue, err := requiredValue(object, "audio", path)
-	if err != nil {
-		return Part{}, err
-	}
-	audio, err := decodeStaticAudio(audioValue, path+"/audio")
-	if err != nil {
-		return Part{}, err
-	}
-	subtitlesValue, err := requiredValue(object, "subtitles", path)
-	if err != nil {
-		return Part{}, err
-	}
-	subtitles, err := decodeStaticSubtitles(subtitlesValue, path+"/subtitles")
-	if err != nil {
-		return Part{}, err
-	}
-	trackIDs := make(map[string]bool, len(video)+len(audio)+len(subtitles))
-	for index, item := range video {
-		if err := registerTrackID(trackIDs, item.ID, path+"/video/"+strconv.Itoa(index)); err != nil {
-			return Part{}, err
-		}
-	}
-	for index, item := range audio {
-		if err := registerTrackID(trackIDs, item.ID, path+"/audio/"+strconv.Itoa(index)); err != nil {
-			return Part{}, err
-		}
-	}
-	for index, item := range subtitles {
-		if err := registerTrackID(trackIDs, item.ID, path+"/subtitles/"+strconv.Itoa(index)); err != nil {
-			return Part{}, err
-		}
-	}
-	return Part{ID: id, Video: video, Audio: audio, Subtitles: subtitles}, nil
+	return Cover{MediaType: mediaType, SeedHash: seedHash}, nil
 }
 
-func decodeStaticVideos(value *cborValue, path string) ([]Video, error) {
-	items, err := requireArray(value, path, 1, 16)
-	if err != nil {
-		return nil, err
+func decodeScreenshots(value *cborValue, path string) ([]Screenshot, error) {
+	if value == nil || value.kind != cborArray {
+		return nil, newError(ErrorInvalidSchema, path, "value must be an array")
 	}
-	videos := make([]Video, 0, len(items))
-	resolutions := make(map[[2]int]bool, len(items))
-	for index, item := range items {
+	screenshots := make([]Screenshot, 0, len(value.array))
+	for index, item := range value.array {
 		itemPath := path + "/" + strconv.Itoa(index)
 		object, err := requireMap(item, itemPath)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkMapKeys(object, map[string]bool{"id": true, "width": true, "height": true, "mediaType": true, "seedHash": true}, itemPath); err != nil {
+		if err := checkMapKeys(object, map[string]bool{"mediaType": true, "seedHash": true}, itemPath); err != nil {
 			return nil, err
 		}
-		id, err := requiredIdentifier(object, "id", itemPath)
-		if err != nil {
-			return nil, err
-		}
-		width, err := requiredInteger(object, "width", itemPath, 1, 16384)
-		if err != nil {
-			return nil, err
-		}
-		height, err := requiredInteger(object, "height", itemPath, 1, 16384)
-		if err != nil {
-			return nil, err
-		}
-		resolution := [2]int{width, height}
-		if resolutions[resolution] {
-			return nil, newError(ErrorInvalidSchema, itemPath, "duplicate video resolution")
-		}
-		resolutions[resolution] = true
 		mediaType, err := requiredText(object, "mediaType", itemPath)
 		if err != nil {
 			return nil, err
 		}
-		if mediaType != "video/mp4" && mediaType != "video/webm" {
-			return nil, newError(ErrorInvalidSchema, itemPath+"/mediaType", "unsupported video media type")
+		if mediaType != "image/jpeg" && mediaType != "image/png" && mediaType != "image/webp" {
+			return nil, newError(ErrorInvalidSchema, itemPath+"/mediaType", "unsupported screenshot media type")
 		}
 		seedHash, err := requiredSeedHash(object, itemPath)
 		if err != nil {
 			return nil, err
 		}
-		videos = append(videos, Video{ID: id, Width: width, Height: height, MediaType: mediaType, SeedHash: seedHash})
+		screenshots = append(screenshots, Screenshot{MediaType: mediaType, SeedHash: seedHash})
 	}
-	return videos, nil
+	return screenshots, nil
 }
 
-func decodeStaticAudio(value *cborValue, path string) ([]Audio, error) {
-	items, err := requireArray(value, path, 0, 32)
-	if err != nil {
-		return nil, err
-	}
-	audio := make([]Audio, 0, len(items))
-	for index, item := range items {
-		itemPath := path + "/" + strconv.Itoa(index)
-		object, err := requireMap(item, itemPath)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkMapKeys(object, map[string]bool{"id": true, "language": true, "mediaType": true, "seedHash": true}, itemPath); err != nil {
-			return nil, err
-		}
-		track, err := decodeStaticFileTrack(object, itemPath, "audio")
-		if err != nil {
-			return nil, err
-		}
-		audio = append(audio, Audio(track))
-	}
-	return audio, nil
+type seedReference struct {
+	hash string
+	path string
 }
 
-func decodeStaticSubtitles(value *cborValue, path string) ([]Subtitle, error) {
-	items, err := requireArray(value, path, 0, 32)
-	if err != nil {
-		return nil, err
-	}
-	subtitles := make([]Subtitle, 0, len(items))
-	for index, item := range items {
-		itemPath := path + "/" + strconv.Itoa(index)
-		object, err := requireMap(item, itemPath)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkMapKeys(object, map[string]bool{"id": true, "language": true, "mediaType": true, "seedHash": true}, itemPath); err != nil {
-			return nil, err
-		}
-		track, err := decodeStaticFileTrack(object, itemPath, "subtitle")
-		if err != nil {
-			return nil, err
-		}
-		subtitles = append(subtitles, Subtitle(track))
-	}
-	return subtitles, nil
+type vodForm struct {
+	video    string
+	episodes []string
+	seasons  [][]string
+	refs     []seedReference
 }
 
-type staticFileTrack struct {
-	ID        string
-	Language  string
-	MediaType string
-	SeedHash  string
+func seedHashText(value *cborValue, path string) (string, error) {
+	if value == nil || value.kind != cborText {
+		return "", newError(ErrorInvalidSchema, path, "value must be a text string")
+	}
+	if !utf8.ValidString(value.text) {
+		return "", newError(ErrorInvalidCBOR, path, "text is not valid UTF-8")
+	}
+	if !seedHashPattern.MatchString(value.text) {
+		return "", newError(ErrorInvalidSchema, path, "seedHash must be 64 lowercase hexadecimal characters")
+	}
+	return value.text, nil
 }
 
-func decodeStaticFileTrack(object map[string]*cborValue, path, kind string) (staticFileTrack, error) {
-	id, err := requiredIdentifier(object, "id", path)
-	if err != nil {
-		return staticFileTrack{}, err
+// decodeVodForm 按根键存在性三选一：video / episodes / seasons 必须且只能出现一个。
+// 缺选或多选错误指向根；基数错误指向对应数组；单项错误指向实际位置。
+func decodeVodForm(object map[string]*cborValue) (vodForm, error) {
+	present := 0
+	for _, key := range []string{"video", "episodes", "seasons"} {
+		if _, ok := object[key]; ok {
+			present++
+		}
 	}
-	language, err := requiredManifestLanguage(object, path)
-	if err != nil {
-		return staticFileTrack{}, err
+	if present != 1 {
+		return vodForm{}, newError(ErrorInvalidSchema, "", "exactly one of video, episodes, seasons is required")
 	}
-	mediaType, err := requiredText(object, "mediaType", path)
-	if err != nil {
-		return staticFileTrack{}, err
+	if value, ok := object["video"]; ok {
+		hash, err := seedHashText(value, "/video")
+		if err != nil {
+			return vodForm{}, err
+		}
+		return vodForm{video: hash, refs: []seedReference{{hash: hash, path: "/video"}}}, nil
 	}
-	valid := mediaType == "text/vtt"
-	if kind == "audio" {
-		valid = mediaType == "audio/mp4" || mediaType == "audio/webm" || mediaType == "audio/mpeg"
+	if value, ok := object["episodes"]; ok {
+		if value == nil || value.kind != cborArray {
+			return vodForm{}, newError(ErrorInvalidSchema, "/episodes", "value must be an array")
+		}
+		if len(value.array) < 2 {
+			return vodForm{}, newError(ErrorInvalidSchema, "/episodes", "episodes must contain at least two episodes")
+		}
+		episodes := make([]string, 0, len(value.array))
+		refs := make([]seedReference, 0, len(value.array))
+		for index, item := range value.array {
+			itemPath := "/episodes/" + strconv.Itoa(index)
+			hash, err := seedHashText(item, itemPath)
+			if err != nil {
+				return vodForm{}, err
+			}
+			episodes = append(episodes, hash)
+			refs = append(refs, seedReference{hash: hash, path: itemPath})
+		}
+		return vodForm{episodes: episodes, refs: refs}, nil
 	}
-	if !valid {
-		return staticFileTrack{}, newError(ErrorInvalidSchema, path+"/mediaType", "unsupported %s media type", kind)
+	value := object["seasons"]
+	if value == nil || value.kind != cborArray {
+		return vodForm{}, newError(ErrorInvalidSchema, "/seasons", "value must be an array")
 	}
-	seedHash, err := requiredSeedHash(object, path)
-	if err != nil {
-		return staticFileTrack{}, err
+	if len(value.array) < 2 {
+		return vodForm{}, newError(ErrorInvalidSchema, "/seasons", "seasons must contain at least two seasons")
 	}
-	return staticFileTrack{ID: id, Language: language, MediaType: mediaType, SeedHash: seedHash}, nil
+	seasons := make([][]string, 0, len(value.array))
+	var refs []seedReference
+	for seasonIndex, seasonValue := range value.array {
+		seasonPath := "/seasons/" + strconv.Itoa(seasonIndex)
+		if seasonValue == nil || seasonValue.kind != cborArray {
+			return vodForm{}, newError(ErrorInvalidSchema, seasonPath, "value must be an array")
+		}
+		if len(seasonValue.array) < 1 {
+			return vodForm{}, newError(ErrorInvalidSchema, seasonPath, "season must contain at least one episode")
+		}
+		season := make([]string, 0, len(seasonValue.array))
+		for episodeIndex, item := range seasonValue.array {
+			itemPath := seasonPath + "/" + strconv.Itoa(episodeIndex)
+			hash, err := seedHashText(item, itemPath)
+			if err != nil {
+				return vodForm{}, err
+			}
+			season = append(season, hash)
+			refs = append(refs, seedReference{hash: hash, path: itemPath})
+		}
+		seasons = append(seasons, season)
+	}
+	return vodForm{seasons: seasons, refs: refs}, nil
+}
+
+func vodReferences(cover Cover, screenshots []Screenshot, videoRefs []seedReference) []seedReference {
+	refs := []seedReference{{hash: cover.SeedHash, path: "/cover/seedHash"}}
+	for index, screenshot := range screenshots {
+		refs = append(refs, seedReference{hash: screenshot.SeedHash, path: "/screenshots/" + strconv.Itoa(index) + "/seedHash"})
+	}
+	return append(refs, videoRefs...)
+}
+
+// decodeSeeds 校验点播种子数组：每项是原始 Seed（长度为 32 的倍数），
+// 其 SHA-256 必须等于被引用文件的 Seed Hash；种子按该哈希严格升序，
+// 且与全部引用一一对应，不允许多余、缺失或重复。返回的索引以独立副本
+// 建立，供 GetSeed 快照查询，调用方改写返回值不影响索引。
+func decodeSeeds(value *cborValue, path string, refs []seedReference) ([][]byte, map[string][]byte, error) {
+	if value == nil || value.kind != cborArray {
+		return nil, nil, newError(ErrorInvalidSchema, path, "value must be an array")
+	}
+	referenced := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		referenced[ref.hash] = true
+	}
+	seeds := make([][]byte, 0, len(value.array))
+	index := make(map[string][]byte, len(value.array))
+	previous := ""
+	for i, item := range value.array {
+		itemPath := path + "/" + strconv.Itoa(i)
+		if item == nil || item.kind != cborBytes {
+			return nil, nil, newError(ErrorInvalidSchema, itemPath, "seed must be a byte string")
+		}
+		if len(item.bytes)%32 != 0 {
+			return nil, nil, newError(ErrorInvalidSchema, itemPath, "seed length must be a multiple of 32")
+		}
+		sum := sha256.Sum256(item.bytes)
+		hash := hex.EncodeToString(sum[:])
+		if i > 0 && hash <= previous {
+			return nil, nil, newError(ErrorInvalidSchema, itemPath, "seeds must be in strictly ascending seed hash order")
+		}
+		previous = hash
+		if !referenced[hash] {
+			return nil, nil, newError(ErrorInvalidSchema, itemPath, "seed is not referenced")
+		}
+		index[hash] = append([]byte(nil), item.bytes...)
+		seeds = append(seeds, append([]byte(nil), item.bytes...))
+	}
+	for _, ref := range refs {
+		if _, ok := index[ref.hash]; !ok {
+			return nil, nil, newError(ErrorInvalidSchema, ref.path, "referenced seed hash has no seed")
+		}
+	}
+	return seeds, index, nil
 }
 
 func decodeLiveSource(value *cborValue, path string) (LiveSource, error) {
@@ -451,17 +478,6 @@ func decodeLiveSource(value *cborValue, path string) (LiveSource, error) {
 	return LiveSource{Transport: transport, SessionID: sessionID, StreamID: streamID}, nil
 }
 
-func requiredIdentifier(object map[string]*cborValue, key, path string) (string, error) {
-	id, err := requiredText(object, key, path)
-	if err != nil {
-		return "", err
-	}
-	if !identifierPattern.MatchString(id) {
-		return "", newError(ErrorInvalidSchema, pointerChild(path, key), "invalid identifier")
-	}
-	return id, nil
-}
-
 func requiredManifestLanguage(object map[string]*cborValue, path string) (string, error) {
 	language, err := requiredText(object, "language", path)
 	if err != nil {
@@ -483,14 +499,6 @@ func requiredSeedHash(object map[string]*cborValue, path string) (string, error)
 		return "", newError(ErrorInvalidSchema, path+"/seedHash", "seedHash must be 64 lowercase hexadecimal characters")
 	}
 	return seedHash, nil
-}
-
-func registerTrackID(ids map[string]bool, id, itemPath string) error {
-	if ids[id] {
-		return newError(ErrorInvalidSchema, itemPath+"/id", "duplicate track ID")
-	}
-	ids[id] = true
-	return nil
 }
 
 func isAllWhitespace(value string) bool {
@@ -516,55 +524,67 @@ func isAllWhitespace(value string) bool {
 }
 
 func programManifestCBOR(manifest ProgramManifest) *cborValue {
+	cover := cborMapValue(map[string]*cborValue{
+		"mediaType": cborTextValue(manifest.Cover.MediaType),
+	})
+	if manifest.Cover.Data != nil {
+		cover.object.index["data"] = len(cover.object.entries)
+		cover.object.entries = append(cover.object.entries, cborMapEntry{key: "data", keyBytes: canonicalCBOR(cborTextValue("data")), value: cborBytesValue(manifest.Cover.Data)})
+	}
+	if manifest.Cover.SeedHash != "" {
+		cover.object.index["seedHash"] = len(cover.object.entries)
+		cover.object.entries = append(cover.object.entries, cborMapEntry{key: "seedHash", keyBytes: canonicalCBOR(cborTextValue("seedHash")), value: cborTextValue(manifest.Cover.SeedHash)})
+	}
 	root := cborMapValue(map[string]*cborValue{
 		"schema": cborTextValue(manifest.Schema), "version": cborModelInteger(manifest.Version),
 		"kind": cborTextValue(manifest.Kind), "title": cborTextValue(manifest.Title),
-		"description": cborTextValue(manifest.Description), "cover": cborMapValue(map[string]*cborValue{
-			"mediaType": cborTextValue(manifest.Cover.MediaType), "data": cborBytesValue(manifest.Cover.Data),
-		}),
+		"description": cborTextValue(manifest.Description), "cover": cover,
 	})
-	if manifest.Parts != nil {
-		parts := make([]*cborValue, 0, len(manifest.Parts))
-		for _, part := range manifest.Parts {
-			item := cborMapValue(map[string]*cborValue{"id": cborTextValue(part.ID)})
-			if part.Video != nil {
-				video := make([]*cborValue, 0, len(part.Video))
-				for _, entry := range part.Video {
-					video = append(video, cborMapValue(map[string]*cborValue{
-						"id": cborTextValue(entry.ID), "width": cborModelInteger(entry.Width),
-						"height": cborModelInteger(entry.Height), "mediaType": cborTextValue(entry.MediaType),
-						"seedHash": cborTextValue(entry.SeedHash),
-					}))
-				}
-				item.object.index["video"] = len(item.object.entries)
-				item.object.entries = append(item.object.entries, cborMapEntry{key: "video", keyBytes: canonicalCBOR(cborTextValue("video")), value: &cborValue{kind: cborArray, array: video}})
-			}
-			if part.Audio != nil {
-				audio := make([]*cborValue, 0, len(part.Audio))
-				for _, entry := range part.Audio {
-					audio = append(audio, cborMapValue(map[string]*cborValue{
-						"id": cborTextValue(entry.ID), "language": cborTextValue(entry.Language),
-						"mediaType": cborTextValue(entry.MediaType), "seedHash": cborTextValue(entry.SeedHash),
-					}))
-				}
-				item.object.index["audio"] = len(item.object.entries)
-				item.object.entries = append(item.object.entries, cborMapEntry{key: "audio", keyBytes: canonicalCBOR(cborTextValue("audio")), value: &cborValue{kind: cborArray, array: audio}})
-			}
-			if part.Subtitles != nil {
-				subtitles := make([]*cborValue, 0, len(part.Subtitles))
-				for _, entry := range part.Subtitles {
-					subtitles = append(subtitles, cborMapValue(map[string]*cborValue{
-						"id": cborTextValue(entry.ID), "language": cborTextValue(entry.Language),
-						"mediaType": cborTextValue(entry.MediaType), "seedHash": cborTextValue(entry.SeedHash),
-					}))
-				}
-				item.object.index["subtitles"] = len(item.object.entries)
-				item.object.entries = append(item.object.entries, cborMapEntry{key: "subtitles", keyBytes: canonicalCBOR(cborTextValue("subtitles")), value: &cborValue{kind: cborArray, array: subtitles}})
-			}
-			parts = append(parts, item)
+	if manifest.Screenshots != nil {
+		screenshots := make([]*cborValue, 0, len(manifest.Screenshots))
+		for _, screenshot := range manifest.Screenshots {
+			screenshots = append(screenshots, cborMapValue(map[string]*cborValue{
+				"mediaType": cborTextValue(screenshot.MediaType), "seedHash": cborTextValue(screenshot.SeedHash),
+			}))
 		}
-		root.object.index["parts"] = len(root.object.entries)
-		root.object.entries = append(root.object.entries, cborMapEntry{key: "parts", keyBytes: canonicalCBOR(cborTextValue("parts")), value: &cborValue{kind: cborArray, array: parts}})
+		root.object.index["screenshots"] = len(root.object.entries)
+		root.object.entries = append(root.object.entries, cborMapEntry{key: "screenshots", keyBytes: canonicalCBOR(cborTextValue("screenshots")), value: &cborValue{kind: cborArray, array: screenshots}})
+	}
+	if manifest.VideoSpec != nil {
+		root.object.index["videoSpec"] = len(root.object.entries)
+		root.object.entries = append(root.object.entries, cborMapEntry{key: "videoSpec", keyBytes: canonicalCBOR(cborTextValue("videoSpec")), value: cborTextValue(*manifest.VideoSpec)})
+	}
+	if manifest.Video != nil {
+		root.object.index["video"] = len(root.object.entries)
+		root.object.entries = append(root.object.entries, cborMapEntry{key: "video", keyBytes: canonicalCBOR(cborTextValue("video")), value: cborTextValue(*manifest.Video)})
+	}
+	if manifest.Episodes != nil {
+		episodes := make([]*cborValue, 0, len(manifest.Episodes))
+		for _, episode := range manifest.Episodes {
+			episodes = append(episodes, cborTextValue(episode))
+		}
+		root.object.index["episodes"] = len(root.object.entries)
+		root.object.entries = append(root.object.entries, cborMapEntry{key: "episodes", keyBytes: canonicalCBOR(cborTextValue("episodes")), value: &cborValue{kind: cborArray, array: episodes}})
+	}
+	if manifest.Seasons != nil {
+		seasons := make([]*cborValue, 0, len(manifest.Seasons))
+		for _, season := range manifest.Seasons {
+			episodes := make([]*cborValue, 0, len(season))
+			for _, episode := range season {
+				episodes = append(episodes, cborTextValue(episode))
+			}
+			seasons = append(seasons, &cborValue{kind: cborArray, array: episodes})
+		}
+		root.object.index["seasons"] = len(root.object.entries)
+		root.object.entries = append(root.object.entries, cborMapEntry{key: "seasons", keyBytes: canonicalCBOR(cborTextValue("seasons")), value: &cborValue{kind: cborArray, array: seasons}})
+	}
+	if manifest.Seeds != nil {
+		seeds := make([]*cborValue, 0, len(manifest.Seeds))
+		for _, seed := range manifest.Seeds {
+			seeds = append(seeds, cborBytesValue(seed))
+		}
+		root.object.index["seeds"] = len(root.object.entries)
+		root.object.entries = append(root.object.entries, cborMapEntry{key: "seeds", keyBytes: canonicalCBOR(cborTextValue("seeds")), value: &cborValue{kind: cborArray, array: seeds}})
 	}
 	if manifest.Source != nil {
 		root.object.index["source"] = len(root.object.entries)
