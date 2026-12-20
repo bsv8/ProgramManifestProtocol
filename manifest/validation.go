@@ -57,8 +57,8 @@ func validateManifestCBOR(root *cborValue) (ProgramManifest, error) {
 	if err != nil {
 		return ProgramManifest{}, err
 	}
-	if len(title) == 0 || len(title) > 1024 || isAllWhitespace(title) {
-		return ProgramManifest{}, newError(ErrorInvalidSchema, "/title", "title must contain 1-1024 UTF-8 bytes and a non-whitespace character")
+	if err := validateTitleText(title, "/title"); err != nil {
+		return ProgramManifest{}, err
 	}
 	description, err := requiredText(object, "description", "")
 	if err != nil {
@@ -306,9 +306,48 @@ type seedReference struct {
 
 type vodForm struct {
 	video    string
-	episodes []string
-	seasons  [][]string
+	episodes []Episode
+	seasons  []Season
 	refs     []seedReference
+}
+
+// validateTitleText 按作品标题同一规则校验季标题与集标题：
+// 1–1024 UTF-8 字节且至少含一个非空白字符。
+func validateTitleText(value string, path string) error {
+	if len(value) == 0 || len(value) > 1024 || isAllWhitespace(value) {
+		return newError(ErrorInvalidSchema, path, "title must contain 1-1024 UTF-8 bytes and a non-whitespace character")
+	}
+	return nil
+}
+
+func decodeEpisode(value *cborValue, path string) (Episode, seedReference, error) {
+	object, err := requireMap(value, path)
+	if err != nil {
+		return Episode{}, seedReference{}, err
+	}
+	if err := checkMapKeys(object, map[string]bool{"video": true, "title": true}, path); err != nil {
+		return Episode{}, seedReference{}, err
+	}
+	videoValue, err := requiredValue(object, "video", path)
+	if err != nil {
+		return Episode{}, seedReference{}, err
+	}
+	hash, err := seedHashText(videoValue, path+"/video")
+	if err != nil {
+		return Episode{}, seedReference{}, err
+	}
+	episode := Episode{Video: hash}
+	if titleValue, ok := object["title"]; ok {
+		title, err := requireText(titleValue, path+"/title")
+		if err != nil {
+			return Episode{}, seedReference{}, err
+		}
+		if err := validateTitleText(title, path+"/title"); err != nil {
+			return Episode{}, seedReference{}, err
+		}
+		episode.Title = &title
+	}
+	return episode, seedReference{hash: hash, path: path + "/video"}, nil
 }
 
 func seedHashText(value *cborValue, path string) (string, error) {
@@ -350,16 +389,15 @@ func decodeVodForm(object map[string]*cborValue) (vodForm, error) {
 		if len(value.array) < 2 {
 			return vodForm{}, newError(ErrorInvalidSchema, "/episodes", "episodes must contain at least two episodes")
 		}
-		episodes := make([]string, 0, len(value.array))
+		episodes := make([]Episode, 0, len(value.array))
 		refs := make([]seedReference, 0, len(value.array))
 		for index, item := range value.array {
-			itemPath := "/episodes/" + strconv.Itoa(index)
-			hash, err := seedHashText(item, itemPath)
+			episode, ref, err := decodeEpisode(item, "/episodes/"+strconv.Itoa(index))
 			if err != nil {
 				return vodForm{}, err
 			}
-			episodes = append(episodes, hash)
-			refs = append(refs, seedReference{hash: hash, path: itemPath})
+			episodes = append(episodes, episode)
+			refs = append(refs, ref)
 		}
 		return vodForm{episodes: episodes, refs: refs}, nil
 	}
@@ -370,25 +408,42 @@ func decodeVodForm(object map[string]*cborValue) (vodForm, error) {
 	if len(value.array) < 2 {
 		return vodForm{}, newError(ErrorInvalidSchema, "/seasons", "seasons must contain at least two seasons")
 	}
-	seasons := make([][]string, 0, len(value.array))
+	seasons := make([]Season, 0, len(value.array))
 	var refs []seedReference
 	for seasonIndex, seasonValue := range value.array {
 		seasonPath := "/seasons/" + strconv.Itoa(seasonIndex)
-		if seasonValue == nil || seasonValue.kind != cborArray {
-			return vodForm{}, newError(ErrorInvalidSchema, seasonPath, "value must be an array")
+		seasonObject, err := requireMap(seasonValue, seasonPath)
+		if err != nil {
+			return vodForm{}, err
 		}
-		if len(seasonValue.array) < 1 {
-			return vodForm{}, newError(ErrorInvalidSchema, seasonPath, "season must contain at least one episode")
+		if err := checkMapKeys(seasonObject, map[string]bool{"title": true, "episodes": true}, seasonPath); err != nil {
+			return vodForm{}, err
 		}
-		season := make([]string, 0, len(seasonValue.array))
-		for episodeIndex, item := range seasonValue.array {
-			itemPath := seasonPath + "/" + strconv.Itoa(episodeIndex)
-			hash, err := seedHashText(item, itemPath)
+		seasonTitle, err := requiredText(seasonObject, "title", seasonPath)
+		if err != nil {
+			return vodForm{}, err
+		}
+		if err := validateTitleText(seasonTitle, seasonPath+"/title"); err != nil {
+			return vodForm{}, err
+		}
+		episodesValue, err := requiredValue(seasonObject, "episodes", seasonPath)
+		if err != nil {
+			return vodForm{}, err
+		}
+		if episodesValue == nil || episodesValue.kind != cborArray {
+			return vodForm{}, newError(ErrorInvalidSchema, seasonPath+"/episodes", "value must be an array")
+		}
+		if len(episodesValue.array) < 1 {
+			return vodForm{}, newError(ErrorInvalidSchema, seasonPath+"/episodes", "season must contain at least one episode")
+		}
+		season := Season{Title: seasonTitle, Episodes: make([]Episode, 0, len(episodesValue.array))}
+		for episodeIndex, item := range episodesValue.array {
+			episode, ref, err := decodeEpisode(item, seasonPath+"/episodes/"+strconv.Itoa(episodeIndex))
 			if err != nil {
 				return vodForm{}, err
 			}
-			season = append(season, hash)
-			refs = append(refs, seedReference{hash: hash, path: itemPath})
+			season.Episodes = append(season.Episodes, episode)
+			refs = append(refs, ref)
 		}
 		seasons = append(seasons, season)
 	}
@@ -561,7 +616,7 @@ func programManifestCBOR(manifest ProgramManifest) *cborValue {
 	if manifest.Episodes != nil {
 		episodes := make([]*cborValue, 0, len(manifest.Episodes))
 		for _, episode := range manifest.Episodes {
-			episodes = append(episodes, cborTextValue(episode))
+			episodes = append(episodes, episodeCBOR(episode))
 		}
 		root.object.index["episodes"] = len(root.object.entries)
 		root.object.entries = append(root.object.entries, cborMapEntry{key: "episodes", keyBytes: canonicalCBOR(cborTextValue("episodes")), value: &cborValue{kind: cborArray, array: episodes}})
@@ -569,11 +624,14 @@ func programManifestCBOR(manifest ProgramManifest) *cborValue {
 	if manifest.Seasons != nil {
 		seasons := make([]*cborValue, 0, len(manifest.Seasons))
 		for _, season := range manifest.Seasons {
-			episodes := make([]*cborValue, 0, len(season))
-			for _, episode := range season {
-				episodes = append(episodes, cborTextValue(episode))
+			episodes := make([]*cborValue, 0, len(season.Episodes))
+			for _, episode := range season.Episodes {
+				episodes = append(episodes, episodeCBOR(episode))
 			}
-			seasons = append(seasons, &cborValue{kind: cborArray, array: episodes})
+			seasons = append(seasons, cborMapValue(map[string]*cborValue{
+				"title":    cborTextValue(season.Title),
+				"episodes": {kind: cborArray, array: episodes},
+			}))
 		}
 		root.object.index["seasons"] = len(root.object.entries)
 		root.object.entries = append(root.object.entries, cborMapEntry{key: "seasons", keyBytes: canonicalCBOR(cborTextValue("seasons")), value: &cborValue{kind: cborArray, array: seasons}})
@@ -594,6 +652,16 @@ func programManifestCBOR(manifest ProgramManifest) *cborValue {
 		})})
 	}
 	return root
+}
+
+// episodeCBOR 编码一集对象；Title 为 nil 时省略 title 键，非 nil 时原样写入。
+func episodeCBOR(episode Episode) *cborValue {
+	object := cborMapValue(map[string]*cborValue{"video": cborTextValue(episode.Video)})
+	if episode.Title != nil {
+		object.object.index["title"] = len(object.object.entries)
+		object.object.entries = append(object.object.entries, cborMapEntry{key: "title", keyBytes: canonicalCBOR(cborTextValue("title")), value: cborTextValue(*episode.Title)})
+	}
+	return object
 }
 
 func cborModelInteger(value int) *cborValue {

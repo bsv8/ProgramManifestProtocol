@@ -44,14 +44,26 @@ export interface VodSingleManifest extends VodManifestBase {
   seasons?: never;
 }
 
+/** 多集或季内的一集：video 是完整视频文件的 Seed Hash，title 选填（缺键省略）。 */
+export interface VodEpisode {
+  video: string;
+  title?: string;
+}
+
+/** 多季形态的一季：title 必填，episodes 至少一集。 */
+export interface VodSeason {
+  title: string;
+  episodes: VodEpisode[];
+}
+
 export interface VodEpisodesManifest extends VodManifestBase {
-  episodes: string[];
+  episodes: VodEpisode[];
   video?: never;
   seasons?: never;
 }
 
 export interface VodSeasonsManifest extends VodManifestBase {
-  seasons: string[][];
+  seasons: VodSeason[];
   video?: never;
   episodes?: never;
 }

@@ -15,8 +15,8 @@ type ProgramManifest struct {
 	Cover       Cover        `json:"cover"`
 	Screenshots []Screenshot `json:"screenshots,omitempty"`
 	Video       *string      `json:"video,omitempty"`
-	Episodes    []string     `json:"episodes,omitempty"`
-	Seasons     [][]string   `json:"seasons,omitempty"`
+	Episodes    []Episode    `json:"episodes,omitempty"`
+	Seasons     []Season     `json:"seasons,omitempty"`
 	Seeds       [][]byte     `json:"seeds,omitempty"`
 	Source      *LiveSource  `json:"source,omitempty"`
 
@@ -40,6 +40,19 @@ type Cover struct {
 	MediaType string `json:"mediaType"`
 	Data      []byte `json:"data,omitempty"`
 	SeedHash  string `json:"seedHash,omitempty"`
+}
+
+// Episode 是多集或季内的一集：Video 是完整视频文件的 Seed Hash，
+// Title 选填；nil 表示省略 title 键，展示端按位置显示集号。
+type Episode struct {
+	Video string  `json:"video"`
+	Title *string `json:"title,omitempty"`
+}
+
+// Season 是多季形态的一季：Title 必填，Episodes 至少一集。
+type Season struct {
+	Title    string    `json:"title"`
+	Episodes []Episode `json:"episodes"`
 }
 
 // Screenshot 是点播的一张截图引用。

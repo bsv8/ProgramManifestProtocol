@@ -1,6 +1,6 @@
 {
   "name": "streamseed",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "StreamSeed V1 publisher-authenticated headerless sequential media-block stream SDK",
   "type": "module",
   "main": "./dist/index.js",

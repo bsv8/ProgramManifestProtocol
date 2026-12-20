@@ -17,8 +17,10 @@ import type {
   LiveSource,
   ProgramManifest,
   SeedCover,
+  VodEpisode,
   VodProgramManifest,
-  VodScreenshot
+  VodScreenshot,
+  VodSeason
 } from "./types.js";
 
 const encoder = new TextEncoder();
@@ -103,9 +105,7 @@ function validateManifestCBOR(root: CborValue): ProgramManifest {
   checkMapKeys(object, allowed, "");
 
   const title = requiredText(object, "title", "");
-  if (title.length === 0 || encoder.encode(title).length > 1024 || isAllWhitespace(title)) {
-    throw schemaError("/title", "title must contain 1-1024 UTF-8 bytes and a non-whitespace character");
-  }
+  validateTitleText(title, "/title");
   const description = requiredText(object, "description", "");
   if (encoder.encode(description).length > 65535) throw schemaError("/description", "description exceeds 65535 UTF-8 bytes");
   const base = { schema: MANIFEST_SCHEMA, version: 1 as const, title, description };
@@ -235,42 +235,74 @@ function seedHashText(value: CborValue, path: string): string {
   return text;
 }
 
+// 按作品标题同一规则校验季标题与集标题：1–1024 UTF-8 字节且非整空白。
+function validateTitleText(value: string, path: string): void {
+  if (value.length === 0 || encoder.encode(value).length > 1024 || isAllWhitespace(value)) {
+    throw schemaError(path, "title must contain 1-1024 UTF-8 bytes and a non-whitespace character");
+  }
+}
+
+function decodeEpisode(value: CborValue, path: string): { episode: VodEpisode; ref: SeedReference } {
+  const object = requireMap(value, path);
+  checkMapKeys(object, new Set(["video", "title"]), path);
+  const hash = seedHashText(requiredValue(object, "video", path), `${path}/video`);
+  const episode: VodEpisode = { video: hash };
+  if (object.has("title")) {
+    const title = requireText(object.get("title")!, `${path}/title`);
+    validateTitleText(title, `${path}/title`);
+    episode.title = title;
+  }
+  return { episode, ref: { hash, path: `${path}/video` } };
+}
+
 // 三选一：video / episodes / seasons 必须且只能出现一个。
 // 缺选或多选指向根；基数错误指向对应数组；单项错误指向实际位置。
 function decodeVodForm(object: Map<string, CborValue>): {
-  fields: { video: string } | { episodes: string[] } | { seasons: string[][] };
+  fields: { video: string } | { episodes: VodEpisode[] } | { seasons: VodSeason[] };
   refs: SeedReference[];
 } {
-  const present = ["video", "episodes", "seasons"].filter((key) => object.has(key));
-  if (present.length !== 1) {
+  const keys = ["video", "episodes", "seasons"].filter((key) => object.has(key));
+  if (keys.length !== 1) {
     throw schemaError("", "exactly one of video, episodes, seasons is required");
   }
-  if (present[0] === "video") {
+  if (keys[0] === "video") {
     const hash = seedHashText(object.get("video")!, "/video");
     return { fields: { video: hash }, refs: [{ hash, path: "/video" }] };
   }
-  if (present[0] === "episodes") {
+  if (keys[0] === "episodes") {
     const value = object.get("episodes")!;
     if (value.kind !== "array") throw schemaError("/episodes", "value must be an array");
     if (value.value.length < 2) throw schemaError("/episodes", "episodes must contain at least two episodes");
-    const episodes = value.value.map((item, index) => seedHashText(item, pointerChild("/episodes", String(index))));
-    return { fields: { episodes }, refs: episodes.map((hash, index) => ({ hash, path: pointerChild("/episodes", String(index)) })) };
+    const episodes: VodEpisode[] = [];
+    const refs: SeedReference[] = [];
+    value.value.forEach((item, index) => {
+      const decoded = decodeEpisode(item, pointerChild("/episodes", String(index)));
+      episodes.push(decoded.episode);
+      refs.push(decoded.ref);
+    });
+    return { fields: { episodes }, refs };
   }
   const value = object.get("seasons")!;
   if (value.kind !== "array") throw schemaError("/seasons", "value must be an array");
   if (value.value.length < 2) throw schemaError("/seasons", "seasons must contain at least two seasons");
-  const seasons: string[][] = [];
+  const seasons: VodSeason[] = [];
   const refs: SeedReference[] = [];
   value.value.forEach((seasonValue, seasonIndex) => {
     const seasonPath = pointerChild("/seasons", String(seasonIndex));
-    if (seasonValue.kind !== "array") throw schemaError(seasonPath, "value must be an array");
-    if (seasonValue.value.length < 1) throw schemaError(seasonPath, "season must contain at least one episode");
-    const season = seasonValue.value.map((item, episodeIndex) => {
-      const hash = seedHashText(item, pointerChild(seasonPath, String(episodeIndex)));
-      refs.push({ hash, path: pointerChild(seasonPath, String(episodeIndex)) });
-      return hash;
+    const seasonObject = requireMap(seasonValue, seasonPath);
+    checkMapKeys(seasonObject, new Set(["title", "episodes"]), seasonPath);
+    const title = requiredText(seasonObject, "title", seasonPath);
+    validateTitleText(title, `${seasonPath}/title`);
+    const episodesValue = requiredValue(seasonObject, "episodes", seasonPath);
+    if (episodesValue.kind !== "array") throw schemaError(`${seasonPath}/episodes`, "value must be an array");
+    if (episodesValue.value.length < 1) throw schemaError(`${seasonPath}/episodes`, "season must contain at least one episode");
+    const episodes: VodEpisode[] = [];
+    episodesValue.value.forEach((item, episodeIndex) => {
+      const decoded = decodeEpisode(item, pointerChild(`${seasonPath}/episodes`, String(episodeIndex)));
+      episodes.push(decoded.episode);
+      refs.push(decoded.ref);
     });
-    seasons.push(season);
+    seasons.push({ title, episodes });
   });
   return { fields: { seasons }, refs };
 }
